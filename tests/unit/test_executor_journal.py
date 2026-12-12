@@ -5,12 +5,20 @@ from tempfile import TemporaryDirectory
 
 import pytest
 
-from eda_agent.safe_executor.journal import Claim, Journal, Reservation
+from eda_agent.safe_executor.journal import Claim, Journal, Reservation, VerifiedApproval
 
 REQUEST = Reservation(
     "receipt-1", "hash-a", frozenset({"project-a", "library-b"}), ("step-1", "step-2")
 )
 NONCE = "synthetic-never-store-this-value"
+
+
+def approval_a() -> VerifiedApproval:
+    return VerifiedApproval("approval-a", NONCE)
+
+
+def approval_b() -> VerifiedApproval:
+    return VerifiedApproval("approval-b", "nonce-b")
 
 
 def scratch() -> Path:
@@ -25,7 +33,7 @@ def test_restart_and_parallel_duplicate() -> None:
         journal = Journal(path)
 
         def attempt(_: int) -> Claim:
-            return journal.claim(REQUEST, verified_nonce=NONCE)
+            return journal.claim(REQUEST, check_approval=approval_a)
 
         with ThreadPoolExecutor(max_workers=8) as pool:
             results = list(pool.map(attempt, range(16)))
@@ -33,17 +41,17 @@ def test_restart_and_parallel_duplicate() -> None:
         assert {result.receipt_id for result in results} == {REQUEST.receipt_id}
         restarted = Journal(path)
         assert restarted.lookup(REQUEST.receipt_id) == REQUEST
-        assert not restarted.claim(REQUEST, verified_nonce=NONCE).fresh
-        assert restarted.claim(replace(REQUEST, receipt_id="retry"), verified_nonce=NONCE) == Claim(
-            "receipt-1", False
-        )
+        assert not restarted.claim(REQUEST, check_approval=approval_a).fresh
+        assert restarted.claim(
+            replace(REQUEST, receipt_id="retry"), check_approval=approval_a
+        ) == Claim("receipt-1", False)
         assert NONCE.encode() not in path.read_bytes()
 
 
 def test_atomic_conflict_rolls_back_all_keys() -> None:
     with TemporaryDirectory(dir=scratch()) as directory:
         journal = Journal(Path(directory) / "journal.sqlite3")
-        journal.claim(REQUEST, verified_nonce=NONCE)
+        journal.claim(REQUEST, check_approval=approval_a)
         next_request = Reservation(
             "receipt-2", "hash-b", frozenset({"other"}), ("step-3", "step-2")
         )
@@ -52,17 +60,17 @@ def test_atomic_conflict_rolls_back_all_keys() -> None:
             replace(next_request, targets=frozenset({"library-b"}), operation_keys=("step-3",)),
         ]:
             with pytest.raises(ValueError, match="DUPLICATE_SUBMISSION_ACTIVE"):
-                journal.claim(collision, verified_nonce="nonce-b")
+                journal.claim(collision, check_approval=approval_b)
             with pytest.raises(KeyError):
                 journal.lookup("receipt-2")
         with pytest.raises(ValueError, match="APPROVAL_EXPIRED_OR_CONSUMED"):
-            journal.claim(next_request, verified_nonce=NONCE)
+            journal.claim(next_request, check_approval=approval_a)
         with pytest.raises(ValueError, match="APPROVAL_EXPIRED_OR_CONSUMED"):
             journal.claim(
-                replace(REQUEST, operation_keys=("step-2", "step-1")), verified_nonce=NONCE
+                replace(REQUEST, operation_keys=("step-2", "step-1")), check_approval=approval_a
             )
         with pytest.raises(ValueError):
-            journal.claim(replace(next_request, operation_keys=()), verified_nonce="nonce-b")
+            journal.claim(replace(next_request, operation_keys=()), check_approval=approval_b)
         assert journal.claim(
-            replace(next_request, operation_keys=("step-3",)), verified_nonce="nonce-b"
+            replace(next_request, operation_keys=("step-3",)), check_approval=approval_b
         ).fresh

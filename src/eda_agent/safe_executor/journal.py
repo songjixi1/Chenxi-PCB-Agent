@@ -2,9 +2,9 @@
 
 import json
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from hashlib import sha256
 from pathlib import Path
 
@@ -23,6 +23,12 @@ class Claim:
     fresh: bool
 
 
+@dataclass(frozen=True)
+class VerifiedApproval:
+    approval_id: str
+    nonce: str = field(repr=False)
+
+
 class Journal:
     """跨进程互斥。同一目标保持占用，完整终态复验接入前不提供释放接口。"""
 
@@ -35,6 +41,9 @@ class Journal:
                 receipt TEXT PRIMARY KEY NOT NULL, digest TEXT NOT NULL,
                 nonce_hash TEXT NOT NULL UNIQUE, scope TEXT NOT NULL,
                 operations TEXT NOT NULL)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS approval_refs (
+                approval_id TEXT PRIMARY KEY NOT NULL,
+                receipt TEXT UNIQUE NOT NULL REFERENCES requests)""")
             for table in ("targets", "operations"):
                 db.execute(f"""CREATE TABLE IF NOT EXISTS {table} (
                     id TEXT PRIMARY KEY NOT NULL, receipt TEXT NOT NULL REFERENCES requests)""")
@@ -48,33 +57,49 @@ class Journal:
                 db.execute("BEGIN IMMEDIATE")
                 yield db
 
-    def claim(self, request: Reservation, *, verified_nonce: str) -> Claim:
+    def claim(
+        self, request: Reservation, *, check_approval: Callable[[], VerifiedApproval]
+    ) -> Claim:
         """原子登记目标、一次性标识摘要与所有操作键。重复请求只能查询已有进度。"""
         targets, ops = sorted(request.targets), request.operation_keys
         if (
             not targets
             or not ops
             or len(set(ops)) != len(ops)
-            or not all(
-                x.strip()
-                for x in (request.receipt_id, request.plan_hash, verified_nonce, *targets, *ops)
-            )
+            or not all(x.strip() for x in (request.receipt_id, request.plan_hash, *targets, *ops))
         ):
             raise ValueError("占用信息缺失或操作键重复")
-        nonce_hash = sha256(verified_nonce.encode("utf-8")).hexdigest()
-        values = (request.plan_hash, nonce_hash, json.dumps(targets), json.dumps(ops))
         with self._transaction() as db:
+            # 等锁期间审批可能过期，核验须在占用事务内完成。
+            approval = check_approval()
+            if not approval.approval_id.strip() or not approval.nonce.strip():
+                raise ValueError("APPROVAL_MISSING_OR_INVALID")
+            nonce_hash = sha256(approval.nonce.encode("utf-8")).hexdigest()
+            values = (
+                request.plan_hash,
+                nonce_hash,
+                json.dumps(targets),
+                json.dumps(ops),
+                approval.approval_id,
+            )
             row = db.execute(
-                """SELECT receipt, digest, nonce_hash, scope, operations
-                              FROM requests WHERE receipt=? OR nonce_hash=?""",
-                (request.receipt_id, nonce_hash),
+                """SELECT r.receipt, r.digest, r.nonce_hash, r.scope, r.operations, a.approval_id
+                   FROM requests AS r LEFT JOIN approval_refs AS a ON r.receipt=a.receipt
+                   WHERE r.receipt=? OR r.nonce_hash=? OR a.approval_id=?""",
+                (request.receipt_id, nonce_hash, approval.approval_id),
             ).fetchall()
             if row:
                 if len(row) == 1 and row[0][1:] == values:
                     return Claim(row[0][0], False)
                 raise ValueError("APPROVAL_EXPIRED_OR_CONSUMED")
             try:
-                db.execute("INSERT INTO requests VALUES (?,?,?,?,?)", (request.receipt_id, *values))
+                db.execute(
+                    "INSERT INTO requests VALUES (?,?,?,?,?)", (request.receipt_id, *values[:4])
+                )
+                db.execute(
+                    "INSERT INTO approval_refs VALUES (?,?)",
+                    (approval.approval_id, request.receipt_id),
+                )
                 for table, keys in (("targets", targets), ("operations", ops)):
                     db.executemany(
                         f"INSERT INTO {table} VALUES (?,?)",
