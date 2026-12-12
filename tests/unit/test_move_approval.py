@@ -15,6 +15,7 @@ from eda_agent.safe_executor.approval import Decision, MoveApprovalGate
 from eda_agent.safe_executor.journal import Claim, Journal
 from eda_agent.safe_executor.move_digest import MoveScope, MoveStep, move_digest
 from eda_agent.safe_executor.move_preflight import Move, Placement
+from eda_agent.safe_executor.recovery import Event, MoveLog
 
 START = datetime(2026, 1, 1, tzinfo=UTC)
 END = START + timedelta(minutes=5)
@@ -232,6 +233,19 @@ def test_legacy_requests_are_readable_but_not_reissued(database: Path) -> None:
         reserve(gate(database, unrelated), receipt_id="new", approval_id="new")
     with pytest.raises(KeyError):
         service.journal.lookup("new")
+
+
+def test_approved_operation_order_is_used_for_recovery(database: Path) -> None:
+    service = gate(database)
+    owner = reserve(service)
+    log = MoveLog(service.journal)
+    assert log.inspect(owner.receipt_id).effects == ("import", "move:key1", "move:key2", "save")
+    log.record(owner, "import", Event.INTENT, evidence=b"synthetic-import")
+    duplicate = reserve(gate(database), receipt_id="other")
+    assert not duplicate.fresh and duplicate.writer is None
+    assert MoveLog(Journal(database)).freeze(duplicate.receipt_id).frozen
+    with pytest.raises(ValueError):
+        log.record(owner, "import", Event.CONFIRMED, evidence=b"late")
 
 
 def test_concurrent_distinct_receipt_numbers(database: Path) -> None:

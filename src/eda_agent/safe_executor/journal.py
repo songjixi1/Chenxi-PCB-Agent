@@ -1,6 +1,7 @@
 """本地占用记录。只在可信审批已核实后使用，占用成功本身不授予执行权限。"""
 
 import json
+import secrets
 import sqlite3
 from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
@@ -21,12 +22,15 @@ class Reservation:
 class Claim:
     receipt_id: str
     fresh: bool
+    # 仅新占用者得到本次进程内的进度登记凭据，查询和恢复均不返回。
+    writer: str | None = field(default=None, repr=False, compare=False)
 
 
 @dataclass(frozen=True)
 class VerifiedApproval:
     approval_id: str
     nonce: str = field(repr=False)
+    track_moves: bool = False
 
 
 class Journal:
@@ -44,6 +48,14 @@ class Journal:
             db.execute("""CREATE TABLE IF NOT EXISTS approval_refs (
                 approval_id TEXT PRIMARY KEY NOT NULL,
                 receipt TEXT UNIQUE NOT NULL REFERENCES requests)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS move_runs (
+                receipt TEXT PRIMARY KEY NOT NULL REFERENCES requests,
+                writer_hash TEXT NOT NULL)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS move_events (
+                receipt TEXT NOT NULL REFERENCES move_runs,
+                ordinal INTEGER NOT NULL, effect TEXT NOT NULL,
+                event TEXT NOT NULL, evidence_digest TEXT NOT NULL,
+                recorded_at TEXT NOT NULL, PRIMARY KEY(receipt,ordinal))""")
             for table in ("targets", "operations"):
                 db.execute(f"""CREATE TABLE IF NOT EXISTS {table} (
                     id TEXT PRIMARY KEY NOT NULL, receipt TEXT NOT NULL REFERENCES requests)""")
@@ -100,6 +112,13 @@ class Journal:
                     "INSERT INTO approval_refs VALUES (?,?)",
                     (approval.approval_id, request.receipt_id),
                 )
+                writer = None
+                if approval.track_moves:
+                    writer = secrets.token_hex(32)
+                    db.execute(
+                        "INSERT INTO move_runs VALUES (?,?)",
+                        (request.receipt_id, sha256(writer.encode()).hexdigest()),
+                    )
                 for table, keys in (("targets", targets), ("operations", ops)):
                     db.executemany(
                         f"INSERT INTO {table} VALUES (?,?)",
@@ -107,11 +126,17 @@ class Journal:
                     )
             except sqlite3.IntegrityError as exc:
                 raise ValueError("DUPLICATE_SUBMISSION_ACTIVE") from exc
-        return Claim(request.receipt_id, True)
+        return Claim(request.receipt_id, True, writer)
+
+    @contextmanager
+    def _reader(self) -> Iterator[sqlite3.Connection]:
+        with closing(sqlite3.connect(self._path.as_uri() + "?mode=ro", uri=True)) as db:
+            db.execute("BEGIN")
+            yield db
 
     def lookup(self, receipt_id: str) -> Reservation:
         """重启后只读恢复登记内容，不能据此推断操作未发出。"""
-        with closing(sqlite3.connect(self._path.as_uri() + "?mode=ro", uri=True)) as db:
+        with self._reader() as db:
             row = db.execute(
                 "SELECT digest,scope,operations FROM requests WHERE receipt=?", (receipt_id,)
             ).fetchone()

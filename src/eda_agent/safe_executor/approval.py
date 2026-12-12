@@ -69,6 +69,6 @@ class MoveApprovalGate:
                 raise ValueError("APPROVAL_MISSING_OR_INVALID")
             if record.consumed is not False or current >= end:
                 raise ValueError("APPROVAL_EXPIRED_OR_CONSUMED")
-            return VerifiedApproval(record.approval_id, record.nonce)
+            return VerifiedApproval(record.approval_id, record.nonce, track_moves=True)
 
         return self.journal.claim(request, check_approval=verify)
