@@ -7,6 +7,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 import pytest
 
+from eda_agent.eda_adapter.pcb import HostPcb, read_host_pcb
 from eda_agent.eda_adapter.records import read_documents
 from eda_agent.eda_adapter.schematic import inspect_schematic, read_page
 from eda_agent.eda_adapter.symbols import bind_pins
@@ -99,7 +100,7 @@ def example() -> bytes:
     )
 
 
-def with_symbol() -> bytes:
+def with_symbol(extra_attributes: bytes = b"") -> bytes:
     symbol = "d" * 16
     pin = "e" * 16
     return b"".join(
@@ -110,6 +111,7 @@ def with_symbol() -> bytes:
             atom("META", "META", board="0" * 16, title="合成原理图", source="", zIndex=None),
             example(),
             attribute("7" * 16, "2" * 16, "Symbol", symbol),
+            extra_attributes,
             atom("DOCHEAD", "", docType="SYMBOL", uuid=symbol, client="c" * 16, version="2"),
             atom("CANVAS", "CANVAS", originX=0, originY=0),
             atom("META", "META", title="合成符号", description="", tags=[], source="", docType=2),
@@ -133,6 +135,277 @@ def with_symbol() -> bytes:
             attribute("f" * 16, pin, "Pin Type", "IN"),
         ]
     )
+
+
+def with_pcb() -> bytes:
+    """七个关联文档，含底层封装、负角度和一条有名焊盘网络。"""
+    board, pcb, footprint, device = "0" * 16, "10" * 8, "20" * 8, "30" * 8
+    part, pad = "40" * 8, "50" * 8
+
+    def meta(kind: str, uid: str) -> bytes:
+        return atom("DOCHEAD", "", docType=kind, uuid=uid, client="c" * 16, version="1")
+
+    def pcb_attribute(index: int, key: str, value: str) -> bytes:
+        return atom(
+            "ATTR",
+            part + str(index),
+            locked=False,
+            zIndex=None,
+            layerId=4,
+            parentId=part,
+            x=None,
+            y=None,
+            key=key,
+            value=value,
+            keyVisible=False,
+            valueVisible=False,
+            fontFamily=None,
+            fontSize=None,
+            strokeWidth=5,
+            bold=False,
+            italic=False,
+            origin="LEFT_BOTTOM",
+            angle=0,
+            reverse=False,
+            expansion=0,
+            mirror=True,
+        )
+
+    canvas = atom(
+        "CANVAS",
+        "CANVAS",
+        originX=0,
+        originY=0,
+        unit="mm",
+        gridXSize=10,
+        gridYSize=10,
+        snapXSize=5,
+        snapYSize=5,
+        gridType="GRID",
+        multiGridType="GRID",
+        highlightValue=0,
+        layerBrightness="NORMAL",
+    )
+    sch = with_symbol(
+        attribute("13" * 8, "2" * 16, "Footprint", footprint)
+        + attribute("12" * 8, "2" * 16, "Device", device)
+    )
+    return b"".join(
+        [
+            sch,
+            meta("DEVICE", device),
+            atom(
+                "META",
+                "META",
+                title="合成器件",
+                source="",
+                tags=[],
+                images=[],
+                attributes={"Symbol": "d" * 16, "Footprint": footprint},
+            ),
+            meta("FOOTPRINT", footprint),
+            canvas,
+            atom("META", "META", title="合成封装", description="", tags=[], source=""),
+            atom(
+                "PAD",
+                pad,
+                groupId=0,
+                layerId=1,
+                locked=False,
+                zIndex=None,
+                netName="",
+                num="1",
+                centerX=0,
+                centerY=0,
+                padAngle=0,
+                hole=None,
+                defaultPad={"padType": "ELLIPSE", "width": 30, "height": 30},
+                specialPad=[],
+                padOffsetX=0,
+                padOffsetY=0,
+                relativeAngle=0,
+                plated=False,
+                padType="NORMAL",
+                topSolderExpansion=None,
+                bottomSolderExpansion=None,
+                topPasteExpansion=None,
+                bottomPasteExpansion=None,
+                connectMode=None,
+                spokeSpace=None,
+                spokeWidth=None,
+                spokeAngle=None,
+                padLen=0,
+            ),
+            meta("PCB", pcb),
+            canvas,
+            atom("META", "META", title="合成主板", board=board, parent="", source="", zIndex=None),
+            atom(
+                "COMPONENT",
+                part,
+                groupId=0,
+                layerId=2,
+                locked=False,
+                zIndex=None,
+                x=101.125,
+                y=-45.25,
+                angle=-90,
+                footprintPrimitives=True,
+                attrs={"DeviceName": "{}", "Devices": "[]", "Footprints": "[]"},
+            ),
+            pcb_attribute(1, "Designator", "X1"),
+            pcb_attribute(2, "Unique ID", "unit-a"),
+            pcb_attribute(3, "Footprint", footprint),
+            pcb_attribute(4, "Device", device),
+            atom(
+                "PAD_NET",
+                json.dumps(["PAD_NET", part, "1", pad], separators=(",", ":")),
+                padNet="测试||信号",
+                padLen=0,
+            ),
+        ]
+    )
+
+
+def test_full_board_archive() -> None:
+    result = pcb_sample(with_pcb())
+    assert not result.findings
+    (part,) = result.components
+    assert part.uid == "unit-a" and part.designator == "X1"
+    assert (part.x_mil, part.y_mil, part.angle, part.side, part.locked) == (
+        101.125,
+        -45.25,
+        -90,
+        "Bottom",
+        False,
+    )
+    (pad,) = part.pad_nets
+    assert (pad.component_id, pad.number, pad.pad_id, pad.net) == (
+        "40" * 8,
+        "1",
+        "50" * 8,
+        "测试||信号",
+    )
+
+
+def pcb_sample(
+    sample: bytes, primary: str = "10" * 8, board: str = "0" * 16, version: str = "1"
+) -> HostPcb:
+    snapshot = inspect_schematic(archive(sample), max_bytes=100000)
+    return read_host_pcb(snapshot, board=board, primary_pcb=primary, expected_version=version)
+
+
+def test_pcb_refuses_wrong_role_version_or_board() -> None:
+    sample = with_pcb()
+    for wrong in ("d" * 16, "20" * 8, "unknown"):
+        with pytest.raises(ValueError, match="PROJECT_IDENTITY_MISMATCH"):
+            pcb_sample(sample, primary=wrong)
+    with pytest.raises(ValueError, match="DOCUMENT_VERSION_CONFLICT"):
+        pcb_sample(sample, version="2")
+    with pytest.raises(ValueError, match="PROJECT_IDENTITY_MISMATCH"):
+        pcb_sample(sample, board="other")
+    with pytest.raises(ValueError, match="PROJECT_IDENTITY_MISMATCH"):
+        pcb_sample(sample.replace(b'"parent":""', b'"parent":"parent"'))
+
+
+def test_multiple_boards_never_default_to_first_pcb() -> None:
+    extra = (
+        head("other-board", "BOARD")
+        + head("definition", "PCB")
+        + atom("META", "META", board="other-board", parent="")
+    )
+    sample = extra + with_pcb()
+    assert pcb_sample(sample).document.uuid == "10" * 8
+    with pytest.raises(ValueError, match="PROJECT_IDENTITY_MISMATCH"):
+        pcb_sample(sample, primary="definition")
+    with pytest.raises(ValueError, match="PROJECT_IDENTITY_MISMATCH"):
+        pcb_sample(sample, primary="definition", board="other-board")
+
+
+def test_explicit_empty_and_unknown_pad_net() -> None:
+    sample = with_pcb()
+    old = '"padNet":"测试||信号"'.encode()
+    empty = pcb_sample(sample.replace(old, b'"padNet":""'))
+    unknown = pcb_sample(sample.replace(old, b'"padNet":null'))
+    assert empty.components[0].pad_nets[0].net == ""
+    assert not empty.findings
+    assert unknown.components[0].pad_nets[0].net is None
+    assert [issue.code for issue in unknown.findings] == ["PAD_NET_UNKNOWN"]
+
+
+def test_repeated_pad_number_keeps_independent_pad_ids() -> None:
+    sample = with_pcb()
+    pad = next(r for r in sample.splitlines(keepends=True) if r.startswith(b'{"type":"PAD"'))
+    mapping = sample.splitlines(keepends=True)[-1]
+    duplicated = sample.replace(pad, pad + pad.replace(b"50" * 8, b"60" * 8))
+    assert [f.code for f in pcb_sample(duplicated).findings] == ["PAD_MAPPING_MISSING"]
+    result = pcb_sample(duplicated + mapping.replace(b"50" * 8, b"60" * 8))
+    assert not result.findings
+    assert [(p.number, p.pad_id) for p in result.components[0].pad_nets] == [
+        ("1", "50" * 8),
+        ("1", "60" * 8),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "diagnostic"),
+    [
+        (b'"layerId":2', b'"layerId":true', "PCB_SIDE_UNKNOWN"),
+        (b'"locked":false', b'"locked":null', "PCB_LOCK_UNKNOWN"),
+        (b'"num":"1"', b'"num":"2"', "PAD_NUMBER_CONFLICT"),
+        (b'"docType":"FOOTPRINT"', b'"docType":"CONFIG"', "FOOTPRINT_UNRESOLVED"),
+        (b'"docType":"DEVICE"', b'"docType":"CONFIG"', "DEVICE_UNRESOLVED"),
+        (b'"key":"Unique ID"', b'"key":"other"', "PCB_UID_MISSING"),
+    ],
+)
+def test_missing_board_evidence(old: bytes, new: bytes, diagnostic: str) -> None:
+    result = pcb_sample(with_pcb().replace(old, new))
+    assert diagnostic in {f.code for f in result.findings}
+
+
+@pytest.mark.parametrize(
+    "identifier",
+    ["bad", "{}", '["PAD_NET","c","1"]', '["PAD_NET","c",1,"p"]', '["NET","c","1","index"]'],
+)
+def test_reject_invalid_pad_mapping_key(identifier: str) -> None:
+    with pytest.raises(ValueError, match="焊盘键"):
+        pcb_sample(with_pcb() + atom("PAD_NET", identifier, padNet="N"))
+
+
+def test_blank_pad_id_does_not_match_by_number_alone() -> None:
+    sample = with_pcb()
+    rows = sample.splitlines(keepends=True)
+    rows[-1] = rows[-1].replace(b"50" * 8, b"")
+    result = pcb_sample(b"".join(rows))
+    assert {issue.code for issue in result.findings} == {
+        "PAD_IDENTITY_INCOMPLETE",
+        "PAD_MAPPING_MISSING",
+    }
+    assert result.components[0].pad_nets[0].pad_id == ""
+
+
+def test_duplicate_normalized_key_is_not_replaced() -> None:
+    # 同一个焊盘的键可有不同的 JSON 空格，必须按解码后的身份判重。
+    repeated = atom("PAD_NET", json.dumps(["PAD_NET", "40" * 8, "1", "50" * 8]), padNet="different")
+    result = pcb_sample(with_pcb() + repeated)
+    assert [issue.code for issue in result.findings] == ["PAD_ID_COLLISION"]
+    assert len(result.components[0].pad_nets) == 2
+
+
+def test_unmatched_primitive_and_unknown_attribute_owner() -> None:
+    orphan = atom("PAD_NET", json.dumps(["PAD_NET", "other", "1", "50" * 8]), padNet="N")
+    attr = atom("ATTR", "unrelated", parentId="40" * 8, key="Designator", value="X2")
+    result = pcb_sample(with_pcb() + orphan + attr)
+    assert {issue.code for issue in result.findings} == {
+        "PAD_COMPONENT_MISSING",
+        "PCB_ATTRIBUTE_PARENT_CONFLICT",
+    }
+    assert result.components[0].designator == "X1"
+
+
+def test_pad_conflicting_secondary_key() -> None:
+    sample = with_pcb().replace(b'"padLen":0', b'"padLen":0,"padId":"different"')
+    with pytest.raises(ValueError, match="焊盘键与载荷冲突"):
+        pcb_sample(sample)
 
 
 def archive(payload: bytes) -> bytes:
