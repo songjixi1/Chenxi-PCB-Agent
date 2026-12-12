@@ -1,0 +1,198 @@
+"""从图页提取带行号的事实，按页解析引用，保留未能归组的记录。"""
+
+import math
+from collections import defaultdict
+from dataclasses import dataclass
+
+from .offline import read_epro2
+from .records import Atom, Document, read_documents, required_text
+
+
+@dataclass(frozen=True, slots=True)
+class Finding:
+    code: str
+    lines: tuple[int, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class Segment:
+    source: Atom
+    start_mil: tuple[float, float]
+    end_mil: tuple[float, float]
+
+
+@dataclass(frozen=True, slots=True)
+class WireGroup:
+    source: Atom
+    segments: tuple[Segment, ...]
+    net: str | None
+    attributes: tuple[Atom, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class Instance:
+    source: Atom
+    uid: str | None
+    designator: str | None
+    symbol: str | None
+    part: str | None
+    attributes: tuple[Atom, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class Sheet:
+    document: Document
+    instances: tuple[Instance, ...]
+    groups: tuple[WireGroup, ...]
+    findings: tuple[Finding, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class PageOwner:
+    page: str
+    schematic: str | None
+    board: str | None
+    findings: tuple[Finding, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class SchematicSnapshot:
+    archive_sha256: str
+    documents: tuple[Document, ...]
+    sheets: tuple[Sheet, ...]
+    owners: tuple[PageOwner, ...]
+
+
+def _coord(atom: Atom, key: str) -> float:
+    raw = atom.data.get(key)
+    if isinstance(raw, bool) or not isinstance(raw, (float, int)):
+        raise ValueError(f"第 {atom.line} 行缺少有效坐标")
+    try:
+        mil = float(raw) * 10
+    except OverflowError as error:
+        raise ValueError(f"第 {atom.line} 行坐标越界") from error
+    if not math.isfinite(mil):
+        raise ValueError(f"第 {atom.line} 行坐标越界")
+    return mil
+
+
+def _segment(atom: Atom) -> Segment:
+    direction = atom.data.get("yAxisDirection", "down")
+    if direction not in ("up", "down"):
+        raise ValueError(f"第 {atom.line} 行坐标方向不明")
+    # 内部统一采用 Y 向上的原理图 mil 坐标，不与 PCB 坐标混用。
+    sign = 1 if direction == "up" else -1
+    return Segment(
+        atom,
+        (_coord(atom, "startX"), sign * _coord(atom, "startY")),
+        (_coord(atom, "endX"), sign * _coord(atom, "endY")),
+    )
+
+
+def _attributes(rows: tuple[Atom, ...], findings: list[Finding]) -> dict[str, str]:
+    grouped: dict[str, list[Atom]] = defaultdict(list)
+    for row in rows:
+        grouped[required_text(row.data, "key", row.line)].append(row)
+    result: dict[str, str] = {}
+    for key, atoms in grouped.items():
+        if len(atoms) > 1:
+            findings.append(Finding("ATTRIBUTE_AMBIGUOUS", tuple(a.line for a in atoms)))
+            continue
+        field = atoms[0].data.get("value")
+        if not isinstance(field, str) or (not field.strip() and not (key == "NET" and field == "")):
+            findings.append(Finding("ATTRIBUTE_VALUE_UNKNOWN", (atoms[0].line,)))
+            continue
+        result[key] = field
+    return result
+
+
+def read_page(document: Document) -> Sheet:
+    if document.kind != "SCH_PAGE":
+        raise ValueError("只允许投影原理图页")
+    findings: list[Finding] = []
+    if document.version is None:
+        findings.append(Finding("DOCUMENT_VERSION_MISSING", (document.head.line,)))
+    records = {row.local_id: row for row in document.records}
+    attrs: dict[str, list[Atom]] = defaultdict(list)
+    lines: dict[str, list[Segment]] = defaultdict(list)
+    for row in document.records:
+        if row.kind == "LINE":
+            group = required_text(row.data, "lineGroup", row.line)
+            if group not in records or records[group].kind not in ("WIRE", "BUS"):
+                findings.append(Finding("LINE_GROUP_DANGLING", (row.line,)))
+                continue
+            lines[group].append(_segment(row))
+        elif row.kind == "ATTR":
+            parent = required_text(row.data, "parentId", row.line)
+            if parent not in records:
+                findings.append(Finding("ATTRIBUTE_PARENT_MISSING", (row.line,)))
+            else:
+                attrs[parent].append(row)
+    groups: list[WireGroup] = []
+    instances: list[Instance] = []
+    by_uid: dict[str, list[int]] = defaultdict(list)
+    for row in document.records:
+        if row.kind not in ("WIRE", "BUS", "COMPONENT"):
+            continue
+        attributes = tuple(attrs[row.local_id])
+        values = _attributes(attributes, findings)
+        if row.kind == "COMPONENT":
+            uid = values.get("Unique ID")
+            part = row.data.get("partId")
+            part_id = part if isinstance(part, str) and part.strip() else None
+            instances.append(
+                Instance(
+                    row, uid, values.get("Designator"), values.get("Symbol"), part_id, attributes
+                )
+            )
+            if uid is not None:
+                by_uid[uid].append(row.line)
+            elif "Designator" in values:
+                findings.append(Finding("COMPONENT_UID_MISSING", (row.line,)))
+        else:
+            segments = tuple(lines[row.local_id])
+            if not segments:
+                findings.append(Finding("LINE_GROUP_EMPTY", (row.line,)))
+            groups.append(WireGroup(row, segments, values.get("NET"), attributes))
+    for sources in by_uid.values():
+        if len(sources) > 1:
+            findings.append(Finding("COMPONENT_UID_AMBIGUOUS", tuple(sources)))
+    return Sheet(document, tuple(instances), tuple(groups), tuple(findings))
+
+
+def _owner(page: Document, docs: dict[str, Document]) -> PageOwner:
+    def parent(doc: Document, key: str, kind: str) -> Document | None:
+        rows = [r for r in doc.records if r.kind == "META"]
+        if len(rows) != 1 or rows[0].local_id != "META":
+            return None
+        uid = rows[0].data.get(key)
+        target = docs.get(uid) if isinstance(uid, str) else None
+        return target if target is not None and target.kind == kind else None
+
+    schematic = parent(page, "schematic", "SCH")
+    if schematic is None:
+        return PageOwner(
+            page.uuid, None, None, (Finding("SCHEMATIC_UNRESOLVED", (page.head.line,)),)
+        )
+    board = parent(schematic, "board", "BOARD")
+    if board is None:
+        return PageOwner(
+            page.uuid, schematic.uuid, None, (Finding("BOARD_UNRESOLVED", (schematic.head.line,)),)
+        )
+    return PageOwner(page.uuid, schematic.uuid, board.uuid, ())
+
+
+def inspect_schematic(payload: bytes, *, max_bytes: int) -> SchematicSnapshot:
+    """只读离线归档。保留符号与 PCB 等文档供后续核验，不把物理件数等同于实例数。"""
+    archive = read_epro2(payload, max_bytes=max_bytes)
+    documents = read_documents(archive.content)
+    sheets = tuple(read_page(doc) for doc in documents if doc.kind == "SCH_PAGE")
+    if not sheets:
+        raise ValueError("归档缺少原理图页")
+    docs = {doc.uuid: doc for doc in documents}
+    return SchematicSnapshot(
+        archive.archive_sha256,
+        documents,
+        sheets,
+        tuple(_owner(sheet.document, docs) for sheet in sheets),
+    )
