@@ -1,0 +1,97 @@
+"""本地占用记录。只在可信审批已核实后使用，占用成功本身不授予执行权限。"""
+
+import json
+import sqlite3
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
+from dataclasses import dataclass
+from hashlib import sha256
+from pathlib import Path
+
+
+@dataclass(frozen=True)
+class Reservation:
+    receipt_id: str
+    plan_hash: str
+    targets: frozenset[str]
+    operation_keys: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class Claim:
+    receipt_id: str
+    fresh: bool
+
+
+class Journal:
+    """跨进程互斥。同一目标保持占用，完整终态复验接入前不提供释放接口。"""
+
+    def __init__(self, path: Path) -> None:
+        if not path.is_absolute():
+            raise ValueError("恢复记录需要绝对路径")
+        self._path = path
+        with self._transaction() as db:
+            db.execute("""CREATE TABLE IF NOT EXISTS requests (
+                receipt TEXT PRIMARY KEY NOT NULL, digest TEXT NOT NULL,
+                nonce_hash TEXT NOT NULL UNIQUE, scope TEXT NOT NULL,
+                operations TEXT NOT NULL)""")
+            for table in ("targets", "operations"):
+                db.execute(f"""CREATE TABLE IF NOT EXISTS {table} (
+                    id TEXT PRIMARY KEY NOT NULL, receipt TEXT NOT NULL REFERENCES requests)""")
+
+    @contextmanager
+    def _transaction(self) -> Iterator[sqlite3.Connection]:
+        with closing(sqlite3.connect(self._path, timeout=5.0)) as db:
+            db.execute("PRAGMA foreign_keys=ON")
+            db.execute("PRAGMA synchronous=FULL")
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                yield db
+
+    def claim(self, request: Reservation, *, verified_nonce: str) -> Claim:
+        """原子登记目标、一次性标识摘要与所有操作键。重复请求只能查询已有进度。"""
+        targets, ops = sorted(request.targets), request.operation_keys
+        if (
+            not targets
+            or not ops
+            or len(set(ops)) != len(ops)
+            or not all(
+                x.strip()
+                for x in (request.receipt_id, request.plan_hash, verified_nonce, *targets, *ops)
+            )
+        ):
+            raise ValueError("占用信息缺失或操作键重复")
+        nonce_hash = sha256(verified_nonce.encode("utf-8")).hexdigest()
+        values = (request.plan_hash, nonce_hash, json.dumps(targets), json.dumps(ops))
+        with self._transaction() as db:
+            row = db.execute(
+                """SELECT receipt, digest, nonce_hash, scope, operations
+                              FROM requests WHERE receipt=? OR nonce_hash=?""",
+                (request.receipt_id, nonce_hash),
+            ).fetchall()
+            if row:
+                if len(row) == 1 and row[0][1:] == values:
+                    return Claim(row[0][0], False)
+                raise ValueError("APPROVAL_EXPIRED_OR_CONSUMED")
+            try:
+                db.execute("INSERT INTO requests VALUES (?,?,?,?,?)", (request.receipt_id, *values))
+                for table, keys in (("targets", targets), ("operations", ops)):
+                    db.executemany(
+                        f"INSERT INTO {table} VALUES (?,?)",
+                        [(key, request.receipt_id) for key in keys],
+                    )
+            except sqlite3.IntegrityError as exc:
+                raise ValueError("DUPLICATE_SUBMISSION_ACTIVE") from exc
+        return Claim(request.receipt_id, True)
+
+    def lookup(self, receipt_id: str) -> Reservation:
+        """重启后只读恢复登记内容，不能据此推断操作未发出。"""
+        with closing(sqlite3.connect(self._path.as_uri() + "?mode=ro", uri=True)) as db:
+            row = db.execute(
+                "SELECT digest,scope,operations FROM requests WHERE receipt=?", (receipt_id,)
+            ).fetchone()
+        if row is None:
+            raise KeyError("未找到该回执")
+        return Reservation(
+            receipt_id, row[0], frozenset(json.loads(row[1])), tuple(json.loads(row[2]))
+        )

@@ -1,0 +1,43 @@
+# 本地工作临时产物与日志
+.work/
+*.tmp
+*.log
+
+# Python 环境与构建缓存
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+dist/
+build/
+*.egg-info/
+
+# 敏感配置与密钥
+.env
+.env.*
+!.env.example
+secrets/
+*.pem
+*.key
+
+# 含个人工程 UUID / 私密设计的真实导出归档与大二进制
+*.epro2
+*.epru
+*.eprj
+*.eprj2
+!tests/fixtures/public_samples/**/*.json
+
+# 编辑器与系统杂项
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
+
+# 准备材料、探针索引仅限本地，发布前单独审查
+/preparation/
+/research/
