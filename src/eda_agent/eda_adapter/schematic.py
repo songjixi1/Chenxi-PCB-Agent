@@ -5,7 +5,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 
 from .content import design_digest
-from .offline import read_epro2
+from .offline import ArchiveStream, read_epro2
 from .records import Atom, Document, read_documents, required_text
 
 
@@ -192,7 +192,10 @@ def _owner(page: Document, docs: dict[str, Document]) -> PageOwner:
 
 def inspect_schematic(payload: bytes, *, max_bytes: int) -> SchematicSnapshot:
     """只读离线归档。保留符号与 PCB 等文档供后续核验，不把物理件数等同于实例数。"""
-    archive = read_epro2(payload, max_bytes=max_bytes)
+    return _inspect_stream(read_epro2(payload, max_bytes=max_bytes))
+
+
+def _inspect_stream(archive: ArchiveStream) -> SchematicSnapshot:
     documents = read_documents(archive.content)
     sheets = tuple(read_page(doc) for doc in documents if doc.kind == "SCH_PAGE")
     if not sheets:
