@@ -228,4 +228,10 @@ class MoveLog:
                 _append(db, receipt, ordinal, item.key, state, evidence)
                 ordinal += 1
             _append(db, receipt, ordinal, "", verdict, evidence)
+            if residual_effects is not None and type(residual_effects) is not bool:
+                raise ValueError("残留副作用证据无效")
+            db.execute(
+                "INSERT INTO reconciliation VALUES (?,?,?,?)",
+                (receipt, ordinal, residual_effects, sha256(evidence).hexdigest()),
+            )
             return verdict

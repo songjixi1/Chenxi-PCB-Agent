@@ -331,7 +331,7 @@ def test_unknown_after_readback_needs_reconciliation(tmp_path: Path) -> None:
     assert finish(steps, "source", reopened=MOVED, evidence=proof) == Event.MANUAL_REVIEW
 
 
-def test_two_approved_moves_need_fresh_intermediate_state(tmp_path: Path) -> None:
+def two_moves(tmp_path: Path) -> tuple[Steps, Claim, Inventory]:
     from eda_agent.safe_executor.move_preflight import Move
 
     def unlock(board: Inventory) -> Inventory:
@@ -383,6 +383,11 @@ def test_two_approved_moves_need_fresh_intermediate_state(tmp_path: Path) -> Non
         steps.confirm(owner, "move:second", after=final, session=SESSION, result=SUCCESS)
         == Event.CONFIRMED
     )
+    return steps, owner, final
+
+
+def test_two_approved_moves_need_fresh_intermediate_state(tmp_path: Path) -> None:
+    steps, owner, final = two_moves(tmp_path)
     steps.begin(owner, "save", before=final, session=SESSION, barrier_ready=True)
     assert (
         steps.confirm(owner, "save", after=final, session=SESSION, result=SAVED) == Event.CONFIRMED

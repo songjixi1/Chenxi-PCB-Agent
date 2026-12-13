@@ -64,6 +64,10 @@ class Journal:
                 receipt TEXT NOT NULL REFERENCES move_control, ordinal INTEGER NOT NULL,
                 payload BLOB NOT NULL, PRIMARY KEY(receipt,ordinal),
                 FOREIGN KEY(receipt,ordinal) REFERENCES move_events(receipt,ordinal))""")
+            db.execute("""CREATE TABLE IF NOT EXISTS reconciliation (
+                receipt TEXT PRIMARY KEY NOT NULL REFERENCES move_runs, ordinal INTEGER NOT NULL,
+                residual INTEGER CHECK(residual IN (0,1)), evidence_digest TEXT NOT NULL,
+                FOREIGN KEY(receipt,ordinal) REFERENCES move_events(receipt,ordinal))""")
             for table in ("targets", "operations"):
                 db.execute(f"""CREATE TABLE IF NOT EXISTS {table} (
                     id TEXT PRIMARY KEY NOT NULL, receipt TEXT NOT NULL REFERENCES requests)""")
