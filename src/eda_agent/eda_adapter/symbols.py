@@ -82,3 +82,26 @@ def bind_pins(snapshot: SchematicSnapshot) -> tuple[PinBinding, ...]:
                 pins, findings = compiled[symbol][part]
             bindings.append(PinBinding(sheet.document.uuid, instance, pins, findings))
     return tuple(bindings)
+
+
+def symbol_roles(snapshot: SchematicSnapshot) -> dict[str, str]:
+    """按符号库 META 的 docType 区分实体和网络标识，未知角色不得靠位号猜测。"""
+    roles = {
+        2: "PART",
+        17: "BLOCK_SYMBOL",
+        18: "NETFLAG",
+        19: "NETPORT",
+        20: "SHEET_SYMBOL",
+        21: "NONEELEC_SYMBOL",
+        22: "SHORT_SYMBOL",
+    }
+    result = {}
+    for doc in snapshot.documents:
+        if doc.kind != "SYMBOL":
+            continue
+        rows = [r for r in doc.records if r.kind == "META"]
+        if len(rows) == 1 and rows[0].local_id == "META":
+            code = rows[0].data.get("docType")
+            if type(code) is int and code in roles:
+                result[doc.uuid] = roles[code]
+    return result

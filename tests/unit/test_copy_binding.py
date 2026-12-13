@@ -108,7 +108,7 @@ def test_binding_preserves_source_plan() -> None:
     assert binding.targets[0].operation == "op" and binding.targets[1].operation is None
     assert binding.targets[0].copy.primitive == "part-new"
     assert binding.targets[0].source.primitive == STEP.primitive_id
-    preserved = inventory("copy", "")
+    preserved = replace(inventory("copy", ""), graph_digest=SOURCE.graph_digest)
     assert bind(preserved, report(right=preserved)).preservation == "VERIFIED_PRESERVED"
     assert (
         binding.digest == bind(facts=replace(report(), alignments=report().alignments[::-1])).digest

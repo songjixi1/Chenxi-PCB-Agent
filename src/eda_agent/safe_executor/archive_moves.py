@@ -2,14 +2,14 @@
 
 from collections.abc import Mapping
 
-from eda_agent.eda_adapter.pcb import read_host_pcb
-from eda_agent.eda_adapter.routing import board_outline, inspect_routing
+from eda_agent.eda_adapter.routing import board_outline
 from eda_agent.eda_adapter.schematic import inspect_schematic
 
+from .archive_inventory import _collect
 from .geometry import FootprintBounds, check_geometry
 from .guards import check_host
 from .move_digest import MoveScope, move_digest
-from .move_preflight import LiveState, Move, Placement, check_moves
+from .move_preflight import LiveState, Move, check_moves
 
 
 def check_archive_moves(
@@ -48,32 +48,11 @@ def check_archive_moves(
     observed = {doc.uuid: doc.version for doc in snapshot.documents}
     if observed != versions:
         raise ValueError("DOCUMENT_VERSION_CONFLICT")
-    host = read_host_pcb(snapshot, board=board, primary_pcb=primary, expected_version=version)
-    if host.findings:
-        raise ValueError("宿主板元件证据不完整")
-    routing = inspect_routing(host)
-    if routing.findings:
-        raise ValueError("布线证据不完整")
-    # 当前仅支持整板未布线。未逐件核实连通性前，不按网名推断目标与走线无关。
-    if routing.tracks or routing.vias:
-        raise ValueError("宿主板存在走线或过孔")
-    placements: dict[str, Placement] = {}
-    identities: dict[str, tuple[str, str]] = {}
-    for part in host.components:
-        if not part.uid or not part.side or not part.footprint or not part.designator:
-            raise ValueError("封装身份不完整")
-        state = current.get(part.uid)
-        origin = Placement(part.x_mil, part.y_mil, part.side, part.angle)
-        if (
-            state is None
-            or not state.placement.valid()
-            or state.placement != origin
-            or state.locked is not part.locked
-            or state.routed is not False
-        ):
-            raise ValueError("归档与读回不一致或证据不足")
-        placements[part.uid] = origin
-        identities[part.uid] = (part.source.local_id, part.footprint)
+    inventory, host = _collect(
+        snapshot, project=project, board=board, primary=primary, version=version, current=current
+    )
+    placements = {part.uid: part.state.placement for part in inventory.members}
+    identities = {part.uid: (part.primitive, part.footprint) for part in inventory.members}
     if any(
         identities.get(step.move.uid) != (step.primitive_id, step.footprint_id)
         for step in scope.steps
@@ -97,6 +76,6 @@ def check_archive_moves(
         clearance_verified=True,
     )
     # 当前预检使用归档构图基线，版本与设计内容分别核对，禁止拿新的文件哈希代替原计划摘要。
-    if scope.graph_digest != snapshot.design_digest:
+    if scope.graph_digest != inventory.graph_digest:
         raise ValueError("设计内容与计划基线不符")
     return digest

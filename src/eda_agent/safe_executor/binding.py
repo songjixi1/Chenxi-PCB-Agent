@@ -178,13 +178,22 @@ def bind_moves(
         alignments=facts.alignments,
         design_equivalent=facts.design_equivalent,
     )
-    if state == "UNVERIFIED":
+    if state == "UNVERIFIED" or (
+        state == "VERIFIED_PRESERVED" and source.graph_digest != copy.graph_digest
+    ):
         raise ValueError("WORKING_COPY_UNVERIFIED")
     mapped = {a.source: a.copy for a in facts.alignments}
     if mapped[Scope(source.project, source.host, "BOARD", source.board)] != Scope(
         copy.project, copy.host, "BOARD", copy.board
     ):
         raise ValueError("WORKING_COPY_UNVERIFIED")
+    # 引用本身与对应文档不能各自形成不同的双射。
+    versions = dict(source.versions)
+    for left, right in mapped.items():
+        if left.kind in ("BOARD", "DEVICE", "FOOTPRINT") and left.local_id in versions:
+            linked = mapped[Scope(source.project, left.local_id, "DOCUMENT", left.local_id)]
+            if linked.document != right.local_id:
+                raise ValueError("WORKING_COPY_UNVERIFIED")
     steps = {s.move.uid: s for s in scope.steps}
     if {m.uid for m in source.members} != steps.keys() | scope.protected:
         raise ValueError("计划目标及保护集与基线不符")
