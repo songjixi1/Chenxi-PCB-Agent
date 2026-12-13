@@ -1,4 +1,4 @@
-"""只核验案例 A 的内部审批范围。未接入可信人工审批源时一律拒绝。"""
+"""内部审批事实及案例 A 移动占用。未接入可信人工审批源时一律拒绝。"""
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -27,6 +27,39 @@ def _utc_now() -> datetime:
     return datetime.now(UTC)
 
 
+def _checked(
+    record: Decision | None,
+    *,
+    approval_id: str,
+    purpose: str,
+    plan_id: str,
+    digest: str,
+    clock: Callable[[], datetime],
+) -> Decision:
+    if (
+        record is None
+        or not approval_id.strip()
+        or record.approval_id != approval_id
+        or record.purpose != purpose
+        or not record.approver.strip()
+        or record.plan_id != plan_id
+        or not record.nonce.strip()
+    ):
+        raise ValueError("APPROVAL_MISSING_OR_INVALID")
+    if record.approved_digest != digest:
+        raise ValueError("APPROVAL_HASH_MISMATCH")
+    now = clock()
+    timestamps = (record.approved_at, now, record.expires_at)
+    if any(stamp.utcoffset() is None for stamp in timestamps):
+        raise ValueError("APPROVAL_MISSING_OR_INVALID")
+    start, current, end = (stamp.astimezone(UTC) for stamp in timestamps)
+    if start >= end or current < start:
+        raise ValueError("APPROVAL_MISSING_OR_INVALID")
+    if record.consumed is not False or current >= end:
+        raise ValueError("APPROVAL_EXPIRED_OR_CONSUMED")
+    return record
+
+
 @dataclass(frozen=True, slots=True)
 class MoveApprovalGate:
     """由执行器持有。本地核验函数须短时只读，不在数据库锁内请求用户交互。"""
@@ -49,26 +82,14 @@ class MoveApprovalGate:
             if self.trusted_lookup is None or not approval_id.strip():
                 raise ValueError("APPROVAL_MISSING_OR_INVALID")
             record = self.trusted_lookup(approval_id)
-            if (
-                record is None
-                or record.approval_id != approval_id
-                or record.purpose != "PLAN_EXECUTION"
-                or not record.approver.strip()
-                or record.plan_id != scope.plan_id
-                or not record.nonce.strip()
-            ):
-                raise ValueError("APPROVAL_MISSING_OR_INVALID")
-            if record.approved_digest != digest:
-                raise ValueError("APPROVAL_HASH_MISMATCH")
-            now = self.clock()
-            timestamps = (record.approved_at, now, record.expires_at)
-            if any(stamp.utcoffset() is None for stamp in timestamps):
-                raise ValueError("APPROVAL_MISSING_OR_INVALID")
-            start, current, end = (stamp.astimezone(UTC) for stamp in timestamps)
-            if start >= end or current < start:
-                raise ValueError("APPROVAL_MISSING_OR_INVALID")
-            if record.consumed is not False or current >= end:
-                raise ValueError("APPROVAL_EXPIRED_OR_CONSUMED")
+            record = _checked(
+                record,
+                approval_id=approval_id,
+                purpose="PLAN_EXECUTION",
+                plan_id=scope.plan_id,
+                digest=digest,
+                clock=self.clock,
+            )
             return VerifiedApproval(
                 record.approval_id, record.nonce, track_moves=True, require_binding=True
             )
