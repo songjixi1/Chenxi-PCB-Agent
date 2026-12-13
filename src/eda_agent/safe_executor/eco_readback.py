@@ -7,7 +7,7 @@ from eda_agent.eda_adapter.pcb import HostPcb, read_host_pcb
 from eda_agent.eda_adapter.pin_geometry import GeometryReadback, Point, locate_pins
 from eda_agent.eda_adapter.records import Atom
 from eda_agent.eda_adapter.schematic import SchematicSnapshot, connected_vertices, inspect_schematic
-from eda_agent.eda_adapter.symbols import PinBinding
+from eda_agent.eda_adapter.symbols import PinBinding, device_matches
 
 from .archive_inventory import _physical
 from .readback import CheckKey, Observation, OnlineEvidence, Readback, readback_blockers
@@ -67,6 +67,7 @@ def _inspect(
     physical = _physical(snapshot, plan.board)
     if pcb.findings or physical.keys() != {part.uid for part in pcb.components}:
         raise ValueError("宿主板与原理图元件未同步或身份未核实")
+    docs = {doc.uuid: doc for doc in snapshot.documents}
     for part in pcb.components:
         if not part.uid or not part.designator:
             raise ValueError("器件标识缺失")
@@ -74,6 +75,9 @@ def _inspect(
         attrs = {a.data.get("key"): a.data.get("value") for a in bound.instance.attributes}
         if (
             bound.instance.designator != part.designator
+            or not device_matches(
+                docs.get(part.device or ""), symbol=bound.instance.symbol, footprint=part.footprint
+            )
             or attrs.get("Device") != part.device
             or attrs.get("Footprint") != part.footprint
             or {p.number for p in bound.pins} != {p.number for p in part.pad_nets}

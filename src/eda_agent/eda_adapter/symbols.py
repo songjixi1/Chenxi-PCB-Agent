@@ -105,3 +105,18 @@ def symbol_roles(snapshot: SchematicSnapshot) -> dict[str, str]:
             if type(code) is int and code in roles:
                 result[doc.uuid] = roles[code]
     return result
+
+
+def device_matches(device: Document | None, *, symbol: str | None, footprint: str | None) -> bool:
+    """同一器件库记录必须唯一指回图页符号和 PCB 封装。"""
+    if device is None or device.kind != "DEVICE" or not symbol or not footprint:
+        return False
+    metas = [row for row in device.records if row.kind == "META"]
+    if len(metas) != 1 or metas[0].local_id != "META":
+        return False
+    attrs = metas[0].data.get("attributes")
+    return (
+        isinstance(attrs, dict)
+        and attrs.get("Symbol") == symbol
+        and attrs.get("Footprint") == footprint
+    )

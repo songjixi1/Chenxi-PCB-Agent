@@ -26,6 +26,7 @@ class Part:
     device: str | None
     footprint: str | None
     endpoints: tuple[Endpoint, ...]
+    library_unverified: bool = False
 
 
 class Issue(StrEnum):
@@ -34,6 +35,7 @@ class Issue(StrEnum):
     FOOTPRINT_MISSING = "FOOTPRINT_MISSING"
     MULTIPART_UNVERIFIED = "MULTIPART_UNVERIFIED"
     PCB_UID_COLLISION = "PCB_UID_COLLISION"
+    LIBRARY_UNVERIFIED = "LIBRARY_UNVERIFIED"
     REFERENCE_MISSING = "REFERENCE_MISSING"
     REFERENCE_CONFLICT = "REFERENCE_CONFLICT"
     ENDPOINT_INCOMPLETE = "ENDPOINT_INCOMPLETE"
@@ -83,6 +85,8 @@ def _inspect(uid: str, sch: tuple[Part, ...], pcb: tuple[Part, ...]) -> Identity
     if issues:
         return Identity(uid, sch, pcb, tuple(issues))
     left, right = sch[0], pcb[0]
+    if left.library_unverified or right.library_unverified:
+        issues.append(Issue.LIBRARY_UNVERIFIED)
     refs = (
         (left.device, right.device),
         (left.footprint, right.footprint),

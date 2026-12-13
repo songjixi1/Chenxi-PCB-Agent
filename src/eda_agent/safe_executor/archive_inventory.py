@@ -5,7 +5,7 @@ from collections.abc import Mapping
 from eda_agent.eda_adapter.pcb import HostPcb, read_host_pcb
 from eda_agent.eda_adapter.routing import inspect_routing
 from eda_agent.eda_adapter.schematic import SchematicSnapshot, inspect_schematic
-from eda_agent.eda_adapter.symbols import PinBinding, bind_pins, symbol_roles
+from eda_agent.eda_adapter.symbols import PinBinding, bind_pins, device_matches, symbol_roles
 
 from .binding import Inventory, Member
 from .guards import Scope
@@ -71,19 +71,13 @@ def _collect(
         binding = physical[part.uid]
         instance = binding.instance
         attrs = {a.data.get("key"): a.data.get("value") for a in instance.attributes}
-        meta = [r for r in documents[part.device].records if r.kind == "META"]
-        library = (
-            meta[0].data.get("attributes")
-            if len(meta) == 1 and meta[0].local_id == "META"
-            else None
-        )
         if (
             instance.designator != part.designator
             or attrs.get("Device") != part.device
             or attrs.get("Footprint") != part.footprint
-            or not isinstance(library, dict)
-            or library.get("Symbol") != instance.symbol
-            or library.get("Footprint") != part.footprint
+            or not device_matches(
+                documents.get(part.device), symbol=instance.symbol, footprint=part.footprint
+            )
             or {p.number for p in binding.pins} != {p.number for p in part.pad_nets}
         ):
             raise ValueError("器件、符号、封装或引脚编号不一致")

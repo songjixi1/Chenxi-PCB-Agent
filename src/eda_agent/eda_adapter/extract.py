@@ -12,7 +12,7 @@ from .pcb import FootprintInstance, read_host_pcb
 from .pin_geometry import GeometryReadback, Point, locate_pins
 from .records import read_documents
 from .schematic import SchematicSnapshot, _inspect_stream, connected_vertices
-from .symbols import bind_pins, symbol_roles
+from .symbols import bind_pins, device_matches, symbol_roles
 
 Pin = tuple[str, str]
 
@@ -143,12 +143,8 @@ def _part_pins(
             or attrs.get("Footprint") != part.footprint
         ):
             raise ValueError("元件引用不一致")
-        metas = [r for r in docs[part.device].records if r.kind == "META"]
-        refs = metas[0].data.get("attributes") if len(metas) == 1 else None
-        if (
-            not isinstance(refs, dict)
-            or refs.get("Symbol") != instance.symbol
-            or refs.get("Footprint") != part.footprint
+        if not device_matches(
+            docs.get(part.device), symbol=instance.symbol, footprint=part.footprint
         ):
             raise ValueError("器件库引用不一致")
         libraries.update((instance.symbol, part.device, part.footprint))
