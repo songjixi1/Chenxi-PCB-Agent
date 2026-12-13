@@ -35,7 +35,7 @@ class VerifiedApproval:
 
 
 class Journal:
-    """跨进程互斥。同一目标保持占用，完整终态复验接入前不提供释放接口。"""
+    """跨进程互斥。目标在通过完整复验或确认无副作用前保持占用。"""
 
     def __init__(self, path: Path) -> None:
         if not path.is_absolute():
@@ -60,6 +60,10 @@ class Journal:
             db.execute("""CREATE TABLE IF NOT EXISTS move_control (
                 receipt TEXT PRIMARY KEY NOT NULL REFERENCES move_runs,
                 copy_project TEXT UNIQUE, binding BLOB)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS move_proofs (
+                receipt TEXT NOT NULL REFERENCES move_control, ordinal INTEGER NOT NULL,
+                payload BLOB NOT NULL, PRIMARY KEY(receipt,ordinal),
+                FOREIGN KEY(receipt,ordinal) REFERENCES move_events(receipt,ordinal))""")
             for table in ("targets", "operations"):
                 db.execute(f"""CREATE TABLE IF NOT EXISTS {table} (
                     id TEXT PRIMARY KEY NOT NULL, receipt TEXT NOT NULL REFERENCES requests)""")

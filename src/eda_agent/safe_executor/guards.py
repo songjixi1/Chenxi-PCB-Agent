@@ -125,7 +125,7 @@ def after_reconciliation(
         states.add(observation.state)
     if seen != required:
         return "MANUAL_REVIEW"
-    if states == {"APPLIED"}:
+    if states == {"APPLIED"} and residual_effects is False:
         return "VERIFY_COMPENSATION" if compensation else "VERIFY_READBACK"
     if states == {"NOT_APPLIED"} and residual_effects is False and not compensation:
         return "FAILED_SAFE"

@@ -26,6 +26,7 @@ class Event(StrEnum):
     MANUAL_REVIEW = "MANUAL_REVIEW"
     FAILED_SAFE = "FAILED_SAFE"
     VERIFY_READBACK = "VERIFY_READBACK"
+    COMPLETED = "COMPLETED"
 
 
 @dataclass(frozen=True, slots=True)
@@ -105,15 +106,20 @@ def _append(
     )
 
 
-def _record(
-    db: sqlite3.Connection, claim: Claim, effect: str, event: Event, evidence: bytes
-) -> None:
+def _writer(db: sqlite3.Connection, claim: Claim) -> None:
     if not claim.fresh or not claim.writer:
         raise ValueError("禁止重复提交")
     receipt = claim.receipt_id
     row = db.execute("SELECT writer_hash FROM move_runs WHERE receipt=?", (receipt,)).fetchone()
     if row is None or not compare_digest(row[0], sha256(claim.writer.encode()).hexdigest()):
         raise ValueError("进度登记身份不符")
+
+
+def _record(
+    db: sqlite3.Connection, claim: Claim, effect: str, event: Event, evidence: bytes
+) -> None:
+    _writer(db, claim)
+    receipt = claim.receipt_id
     progress = _read(db, receipt)
     index = len(progress.events)
     if progress.frozen or index >= 2 * len(progress.effects):
@@ -157,7 +163,14 @@ class MoveLog:
         """原子冻结进度。返回后开始对账，迟到的旧进程也不能继续登记。"""
         with self._journal._transaction() as db:
             progress = _read(db, receipt)
+            if (
+                progress.events
+                and progress.events[-1].event == Event.VERIFY_FAILED
+                and not progress.events[-1].effect
+            ):
+                return progress
             if progress.events and progress.events[-1].event in (
+                Event.COMPLETED,
                 Event.FROZEN,
                 Event.MANUAL_REVIEW,
                 Event.FAILED_SAFE,
@@ -199,6 +212,12 @@ class MoveLog:
                 verdict == Event.FAILED_SAFE and confirmed
             ):
                 verdict = Event.MANUAL_REVIEW
+            if any(
+                e.event in (Event.PARTIAL_FAILURE, Event.VERIFY_FAILED) for e in progress.events
+            ):
+                verdict = Event.MANUAL_REVIEW
+            if verdict == Event.FAILED_SAFE:
+                db.execute("DELETE FROM targets WHERE receipt=?", (receipt,))
             ordinal = len(progress.events)
             for item in checks:
                 if item.state not in ("APPLIED", "NOT_APPLIED", "INDETERMINATE"):
