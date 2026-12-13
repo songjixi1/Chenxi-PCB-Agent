@@ -31,6 +31,7 @@ class VerifiedApproval:
     approval_id: str
     nonce: str = field(repr=False)
     track_moves: bool = False
+    require_binding: bool = False
 
 
 class Journal:
@@ -56,6 +57,9 @@ class Journal:
                 ordinal INTEGER NOT NULL, effect TEXT NOT NULL,
                 event TEXT NOT NULL, evidence_digest TEXT NOT NULL,
                 recorded_at TEXT NOT NULL, PRIMARY KEY(receipt,ordinal))""")
+            db.execute("""CREATE TABLE IF NOT EXISTS move_control (
+                receipt TEXT PRIMARY KEY NOT NULL REFERENCES move_runs,
+                copy_project TEXT UNIQUE, binding BLOB)""")
             for table in ("targets", "operations"):
                 db.execute(f"""CREATE TABLE IF NOT EXISTS {table} (
                     id TEXT PRIMARY KEY NOT NULL, receipt TEXT NOT NULL REFERENCES requests)""")
@@ -118,6 +122,10 @@ class Journal:
                     db.execute(
                         "INSERT INTO move_runs VALUES (?,?)",
                         (request.receipt_id, sha256(writer.encode()).hexdigest()),
+                    )
+                if approval.require_binding:
+                    db.execute(
+                        "INSERT INTO move_control(receipt) VALUES (?)", (request.receipt_id,)
                     )
                 for table, keys in (("targets", targets), ("operations", ops)):
                     db.executemany(

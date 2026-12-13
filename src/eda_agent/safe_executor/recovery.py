@@ -105,6 +105,34 @@ def _append(
     )
 
 
+def _record(
+    db: sqlite3.Connection, claim: Claim, effect: str, event: Event, evidence: bytes
+) -> None:
+    if not claim.fresh or not claim.writer:
+        raise ValueError("禁止重复提交")
+    receipt = claim.receipt_id
+    row = db.execute("SELECT writer_hash FROM move_runs WHERE receipt=?", (receipt,)).fetchone()
+    if row is None or not compare_digest(row[0], sha256(claim.writer.encode()).hexdigest()):
+        raise ValueError("进度登记身份不符")
+    progress = _read(db, receipt)
+    index = len(progress.events)
+    if progress.frozen or index >= 2 * len(progress.effects):
+        raise ValueError("当前回执禁止继续写入")
+    if effect != progress.effects[index // 2]:
+        raise ValueError("副作用顺序或范围不符")
+    if progress.pending is None:
+        if event is not Event.INTENT:
+            raise ValueError("尚未登记发送意图")
+    elif event not in (
+        Event.CONFIRMED,
+        Event.TIMEOUT_UNKNOWN,
+        Event.PARTIAL_FAILURE,
+        Event.VERIFY_FAILED,
+    ):
+        raise ValueError("上一步结果未确认")
+    _append(db, receipt, index, effect, event, evidence)
+
+
 class MoveLog:
     """一批移动以建副本开始、保存结束。确认记录须基于实际独立读回，不能用外层成功替代。"""
 
@@ -117,32 +145,13 @@ class MoveLog:
 
     def record(self, claim: Claim, effect: str, event: Event, *, evidence: bytes) -> None:
         """发送意图先落盘。未确认、顺序不符或已冻结时拒绝登记下一步。"""
-        if not claim.fresh or not claim.writer:
-            raise ValueError("禁止重复提交")
         with self._journal._transaction() as db:
-            receipt = claim.receipt_id
-            row = db.execute(
-                "SELECT writer_hash FROM move_runs WHERE receipt=?", (receipt,)
+            controlled = db.execute(
+                "SELECT 1 FROM move_control WHERE receipt=?", (claim.receipt_id,)
             ).fetchone()
-            if row is None or not compare_digest(row[0], sha256(claim.writer.encode()).hexdigest()):
-                raise ValueError("进度登记身份不符")
-            progress = _read(db, receipt)
-            index = len(progress.events)
-            if progress.frozen or index >= 2 * len(progress.effects):
-                raise ValueError("当前回执禁止继续写入")
-            if effect != progress.effects[index // 2]:
-                raise ValueError("副作用顺序或范围不符")
-            if progress.pending is None:
-                if event is not Event.INTENT:
-                    raise ValueError("尚未登记发送意图")
-            elif event not in (
-                Event.CONFIRMED,
-                Event.TIMEOUT_UNKNOWN,
-                Event.PARTIAL_FAILURE,
-                Event.VERIFY_FAILED,
-            ):
-                raise ValueError("上一步结果未确认")
-            _append(db, receipt, index, effect, event, evidence)
+            if controlled and event in (Event.CONFIRMED, Event.INTENT):
+                raise ValueError("已审批移动必须通过副本绑定与逐步核验")
+            _record(db, claim, effect, event, evidence)
 
     def freeze(self, receipt: str) -> Progress:
         """原子冻结进度。返回后开始对账，迟到的旧进程也不能继续登记。"""

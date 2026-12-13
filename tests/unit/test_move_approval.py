@@ -240,7 +240,9 @@ def test_approved_operation_order_is_used_for_recovery(database: Path) -> None:
     owner = reserve(service)
     log = MoveLog(service.journal)
     assert log.inspect(owner.receipt_id).effects == ("import", "move:key1", "move:key2", "save")
-    log.record(owner, "import", Event.INTENT, evidence=b"synthetic-import")
+    with pytest.raises(ValueError, match="副本绑定"):
+        log.record(owner, "import", Event.INTENT, evidence=b"synthetic-import")
+    assert not log.inspect(owner.receipt_id).events
     duplicate = reserve(gate(database), receipt_id="other")
     assert not duplicate.fresh and duplicate.writer is None
     assert MoveLog(Journal(database)).freeze(duplicate.receipt_id).frozen
