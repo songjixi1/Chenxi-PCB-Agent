@@ -17,6 +17,8 @@ class Ownership:
     def check(self, entities: frozenset[str]) -> None:
         if not entities or any(not key.strip() for key in entities):
             raise ValueError("缺少物理实体")
+        if any(not name.strip() for name in self.exclusive):
+            raise ValueError("模块身份为空")
         seen: set[str] = set()
         for group in (*self.exclusive.values(), self.shared, self.pending, self.unassigned):
             members = set(group)
@@ -50,6 +52,29 @@ def analyze_removal(
     coverage_complete: bool,
 ) -> Impact:
     """网络键为已消歧网络身份，端点为物理件及作用域引脚键。仅报告单端残余。"""
+    if not selected_modules:
+        raise ValueError("未明确选择有效模块")
+    return _analyze_scope(
+        graph_digest=graph_digest,
+        expected_partition_digest=expected_partition_digest,
+        entities=entities,
+        ownership=ownership,
+        selected_modules=selected_modules,
+        nets=nets,
+        coverage_complete=coverage_complete,
+    )
+
+
+def _analyze_scope(
+    *,
+    graph_digest: str,
+    expected_partition_digest: str,
+    entities: frozenset[str],
+    ownership: Ownership,
+    selected_modules: frozenset[str],
+    nets: Mapping[str, tuple[tuple[str, str], ...]],
+    coverage_complete: bool,
+) -> Impact:
     if (
         not graph_digest.strip()
         or not expected_partition_digest.strip()
@@ -60,9 +85,7 @@ def analyze_removal(
     ownership.check(entities)
     if coverage_complete is not True:
         raise ValueError("网络覆盖不足")
-    if not selected_modules or any(
-        not k.strip() or not ownership.exclusive.get(k) for k in selected_modules
-    ):
+    if any(not k.strip() or not ownership.exclusive.get(k) for k in selected_modules):
         raise ValueError("未明确选择有效模块")
     removed = frozenset(uid for key in selected_modules for uid in ownership.exclusive[key])
     internal: set[str] = set()
