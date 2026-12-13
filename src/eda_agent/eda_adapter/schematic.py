@@ -3,6 +3,7 @@
 import math
 from collections import defaultdict
 from dataclasses import dataclass
+from fractions import Fraction
 
 from .content import design_digest
 from .offline import ArchiveStream, read_epro2
@@ -15,11 +16,47 @@ class Finding:
     lines: tuple[int, ...]
 
 
+Point = tuple[float, float]
+
+
 @dataclass(frozen=True, slots=True)
 class Segment:
     source: Atom
     start_mil: tuple[float, float]
     end_mil: tuple[float, float]
+
+    def contains(self, point: Point) -> bool:
+        if any(
+            not min(a, b) <= v <= max(a, b)
+            for a, b, v in zip(self.start_mil, self.end_mil, point, strict=True)
+        ):
+            return False
+        x, y, x1, y1, x2, y2 = map(
+            lambda n: Fraction(str(n)), (*point, *self.start_mil, *self.end_mil)
+        )
+        return (x - x1) * (y2 - y1) == (y - y1) * (x2 - x1)
+
+
+def connected_vertices(lines: tuple[Segment, ...]) -> set[Point]:
+    adjacent: dict[Point, set[Point]] = defaultdict(set)
+    for line in lines:
+        a, b = line.start_mil, line.end_mil
+        if a == b:
+            raise ValueError("线段长度为零")
+        adjacent[a].add(b)
+        adjacent[b].add(a)
+    if not adjacent:
+        raise ValueError("导线没有线段")
+    todo = [next(iter(adjacent))]
+    reached: set[Point] = set()
+    while todo:
+        point = todo.pop()
+        if point not in reached:
+            reached.add(point)
+            todo.extend(adjacent[point] - reached)
+    if reached != adjacent.keys():
+        raise ValueError("导线分裂")
+    return reached
 
 
 @dataclass(frozen=True, slots=True)

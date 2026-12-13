@@ -18,6 +18,7 @@ class Atom:
     header: Mapping[str, object]
     data: Mapping[str, object]
     content_hash: bytes = b""
+    value_context: bytes | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,6 +54,9 @@ def _atoms(payload: bytes) -> Iterator[Atom]:
             if not isinstance(header, dict) or not isinstance(body, dict):
                 raise ValueError
             digest = content_hash(header, body)
+            context = None
+            if header.get("type") == "ATTR" and body.get("key") == "Value" and "value" in body:
+                context = content_hash(header, {k: v for k, v in body.items() if k != "value"})
             header = {key: numbers_for_reading(value) for key, value in header.items()}
             body = {key: numbers_for_reading(value) for key, value in body.items()}
         except (ValueError, RecursionError) as error:
@@ -64,7 +68,9 @@ def _atoms(payload: bytes) -> Iterator[Atom]:
             local_id = ""
         else:
             local_id = required_text(header, "id", index)
-        yield Atom(index, kind, local_id, MappingProxyType(header), MappingProxyType(body), digest)
+        yield Atom(
+            index, kind, local_id, MappingProxyType(header), MappingProxyType(body), digest, context
+        )
 
 
 def _document(head: Atom, records: list[Atom]) -> Document:

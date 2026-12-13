@@ -11,7 +11,7 @@ from .offline import read_epro2
 from .pcb import FootprintInstance, read_host_pcb
 from .pin_geometry import GeometryReadback, Point, locate_pins
 from .records import read_documents
-from .schematic import SchematicSnapshot, Segment, _inspect_stream
+from .schematic import SchematicSnapshot, _inspect_stream, connected_vertices
 from .symbols import bind_pins, symbol_roles
 
 Pin = tuple[str, str]
@@ -109,28 +109,6 @@ def _label(cut: WireCut, used: set[str]) -> bytes:
     ).encode()
 
 
-def _points(lines: tuple[Segment, ...]) -> set[Point]:
-    adjacent: dict[Point, set[Point]] = defaultdict(set)
-    for line in lines:
-        a, b = line.start_mil, line.end_mil
-        if a == b:
-            raise ValueError("裁切线段长度为零")
-        adjacent[a].add(b)
-        adjacent[b].add(a)
-    if not adjacent:
-        raise ValueError("裁切导线没有线段")
-    todo = [next(iter(adjacent))]
-    reached: set[Point] = set()
-    while todo:
-        point = todo.pop()
-        if point not in reached:
-            reached.add(point)
-            todo.extend(adjacent[point] - reached)
-    if reached != adjacent.keys():
-        raise ValueError("裁切后导线分裂")
-    return reached
-
-
 def _part_pins(
     snapshot: SchematicSnapshot,
     selection: Selection,
@@ -205,7 +183,6 @@ def _crop_wires(
     rows: list[bytes],
     insert: dict[int, bytes],
 ) -> dict[Pin, str]:
-    from fractions import Fraction
 
     sheets = {sheet.document.uuid: sheet for sheet in snapshot.sheets}
     groups = {(page, w.source.local_id): w for page, sheet in sheets.items() for w in sheet.groups}
@@ -237,7 +214,7 @@ def _crop_wires(
         segments = tuple(s for s in group.segments if s.source.local_id in cut.segments)
         if len(segments) != len(cut.segments):
             raise ValueError("线段不属于选中导线")
-        vertices = _points(segments)
+        vertices = connected_vertices(segments)
         hits = set()
         for pin, (page, point, net) in points.items():
             if page != cut.page:
@@ -246,18 +223,8 @@ def _crop_wires(
                 if net != cut.source_net or pin in covered:
                     raise ValueError("导线触点多解或与焊盘网名不符")
                 hits.add(pin)
-            else:
-                for line in segments:
-                    if any(
-                        not min(a, b) <= v <= max(a, b)
-                        for a, b, v in zip(line.start_mil, line.end_mil, point, strict=True)
-                    ):
-                        continue
-                    x, y, x1, y1, x2, y2 = map(
-                        lambda n: Fraction(str(n)), (*point, *line.start_mil, *line.end_mil)
-                    )
-                    if (x - x1) * (y2 - y1) == (y - y1) * (x2 - x1):
-                        raise ValueError("线段中部存在未核实的引脚接触")
+            elif any(line.contains(point) for line in segments):
+                raise ValueError("线段中部存在未核实的引脚接触")
         if hits != cut.pins:
             raise ValueError("连接点与裁切声明不符")
         for pin in hits:
