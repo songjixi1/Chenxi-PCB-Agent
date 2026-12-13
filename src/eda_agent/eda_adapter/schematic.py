@@ -4,6 +4,7 @@ import math
 from collections import defaultdict
 from dataclasses import dataclass
 
+from .content import design_digest
 from .offline import read_epro2
 from .records import Atom, Document, read_documents, required_text
 
@@ -61,6 +62,13 @@ class SchematicSnapshot:
     documents: tuple[Document, ...]
     sheets: tuple[Sheet, ...]
     owners: tuple[PageOwner, ...]
+
+    @property
+    def design_digest(self) -> str:
+        return design_digest(
+            (doc.head.content_hash, (row.content_hash for row in doc.records))
+            for doc in self.documents
+        )
 
 
 def _coord(atom: Atom, key: str) -> float:

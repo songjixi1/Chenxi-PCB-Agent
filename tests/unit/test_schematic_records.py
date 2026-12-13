@@ -619,14 +619,15 @@ def test_archive_preflight() -> None:
     move = Move("unit-a", before, replace(before, x_mil=150))
     step = MoveStep("op", "once", "40" * 8, "20" * 8, move)
     pcb = "10" * 8
+    baseline = inspect_schematic(archive(board_stream()), max_bytes=100_000)
     scope = MoveScope(
         "internal",
         "plan",
         "source",
         "0" * 16,
         pcb,
-        ((pcb, "1"), ("d" * 16, "2")),
-        "graph",
+        tuple((doc.uuid, doc.version or "") for doc in baseline.documents),
+        baseline.design_digest,
         "partition",
         frozenset(),
         (step,),
@@ -660,6 +661,12 @@ def test_archive_preflight() -> None:
         )
 
     assert check() == move_digest(scope)
+    with pytest.raises(ValueError, match="设计内容"):
+        check(raw.replace(b'"num":"1"', b'"num":"1","custom":"other"'))
+    with pytest.raises(ValueError, match="设计内容"):
+        check(plan=replace(scope, graph_digest="another"))
+    with pytest.raises(ValueError, match="DOCUMENT_VERSION_CONFLICT"):
+        check(plan=replace(scope, document_versions=((pcb, "1"),)))
     for kind in ("LINE", "ARC", "VIA"):
         with pytest.raises(ValueError, match="走线或过孔"):
             check(raw + atom(kind, "extra", layerId=1, netName=""))

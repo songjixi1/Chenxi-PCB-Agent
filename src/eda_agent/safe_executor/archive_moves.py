@@ -46,7 +46,7 @@ def check_archive_moves(
     if snapshot.archive_sha256 != expected_sha256:
         raise ValueError("归档基线不符")
     observed = {doc.uuid: doc.version for doc in snapshot.documents}
-    if any(observed.get(uid) != v for uid, v in versions.items()):
+    if observed != versions:
         raise ValueError("DOCUMENT_VERSION_CONFLICT")
     host = read_host_pcb(snapshot, board=board, primary_pcb=primary, expected_version=version)
     if host.findings:
@@ -96,4 +96,7 @@ def check_archive_moves(
         board_bounds_verified=True,
         clearance_verified=True,
     )
+    # 当前预检使用归档构图基线，版本与设计内容分别核对，禁止拿新的文件哈希代替原计划摘要。
+    if scope.graph_digest != snapshot.design_digest:
+        raise ValueError("设计内容与计划基线不符")
     return digest

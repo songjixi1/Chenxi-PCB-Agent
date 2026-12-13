@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from io import BytesIO
 from types import MappingProxyType
 
+from .content import content_hash, exact_decimal, numbers_for_reading
 from .offline import _finite, _unique
 
 
@@ -16,6 +17,7 @@ class Atom:
     local_id: str
     header: Mapping[str, object]
     data: Mapping[str, object]
+    content_hash: bytes = b""
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,7 +38,7 @@ def required_text(fields: Mapping[str, object], name: str, line: int) -> str:
 
 def _atoms(payload: bytes) -> Iterator[Atom]:
     decoder = json.JSONDecoder(
-        object_pairs_hook=_unique, parse_float=_finite, parse_constant=_finite
+        object_pairs_hook=_unique, parse_float=exact_decimal, parse_constant=_finite
     )
     for index, raw in enumerate(BytesIO(payload), 1):
         if not raw.endswith(b"|\n"):
@@ -50,6 +52,9 @@ def _atoms(payload: bytes) -> Iterator[Atom]:
             body = decoder.decode(text[end + 2 :])
             if not isinstance(header, dict) or not isinstance(body, dict):
                 raise ValueError
+            digest = content_hash(header, body)
+            header = {key: numbers_for_reading(value) for key, value in header.items()}
+            body = {key: numbers_for_reading(value) for key, value in body.items()}
         except (ValueError, RecursionError) as error:
             raise ValueError(f"第 {index} 行记录无效或存在不支持的删除标记") from error
         kind = required_text(header, "type", index)
@@ -59,7 +64,7 @@ def _atoms(payload: bytes) -> Iterator[Atom]:
             local_id = ""
         else:
             local_id = required_text(header, "id", index)
-        yield Atom(index, kind, local_id, MappingProxyType(header), MappingProxyType(body))
+        yield Atom(index, kind, local_id, MappingProxyType(header), MappingProxyType(body), digest)
 
 
 def _document(head: Atom, records: list[Atom]) -> Document:
