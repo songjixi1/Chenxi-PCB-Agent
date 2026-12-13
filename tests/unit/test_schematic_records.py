@@ -580,3 +580,105 @@ def test_version_cannot_be_invented() -> None:
 def test_refuse_incomplete_or_conflicting_input(bad: bytes) -> None:
     with pytest.raises(ValueError):
         inspect_schematic(archive(bad), max_bytes=100_000)
+
+
+def board_stream() -> bytes:
+    def layer(number: int, name: str) -> bytes:
+        return atom(
+            "LAYER",
+            f'["LAYER",{number}]',
+            layerId=number,
+            layerType=name,
+            layerName=name,
+            use=True,
+            show=True,
+            locked=False,
+            activeColor="#ff0000",
+            activateTransparency=1,
+            inactiveColor="#000000",
+            inactiveTransparency=0.5,
+        )
+
+    return (
+        with_pcb()
+        + layer(1, "TOP")
+        + layer(2, "BOTTOM")
+        + atom("BOARD", "BOARD", path=[[0, -100, "L", 250, -100, 250, 100, 0, 100]])
+    )
+
+
+def test_archive_preflight() -> None:
+    from dataclasses import replace
+
+    from eda_agent.safe_executor.archive_moves import check_archive_moves
+    from eda_agent.safe_executor.geometry import FootprintBounds
+    from eda_agent.safe_executor.move_digest import MoveScope, MoveStep, move_digest
+    from eda_agent.safe_executor.move_preflight import LiveState, Move, Placement
+
+    before = Placement(101.125, -45.25, "Bottom", -90)
+    move = Move("unit-a", before, replace(before, x_mil=150))
+    step = MoveStep("op", "once", "40" * 8, "20" * 8, move)
+    pcb = "10" * 8
+    scope = MoveScope(
+        "internal",
+        "plan",
+        "source",
+        "0" * 16,
+        pcb,
+        ((pcb, "1"), ("d" * 16, "2")),
+        "graph",
+        "partition",
+        frozenset(),
+        (step,),
+    )
+    bounds = FootprintBounds(before, 86.125, -60.25, 116.125, -30.25, "合成读回", True)
+    state = LiveState(before, False, False)
+    raw = board_stream()
+
+    def check(
+        data: bytes = raw,
+        plan: MoveScope = scope,
+        live: LiveState = state,
+        digest: str | None = None,
+        kind: str = "HOST_PCB",
+    ) -> str:
+        payload = archive(data)
+        return check_archive_moves(
+            payload,
+            max_bytes=100_000,
+            expected_sha256=digest or sha256(payload).hexdigest(),
+            scope=plan,
+            project="source",
+            board="0" * 16,
+            primary=pcb,
+            kind=kind,
+            version="1",
+            current={"unit-a": live},
+            planned=(move,),
+            bounds={"unit-a": bounds},
+            clearance_mil=2,
+        )
+
+    assert check() == move_digest(scope)
+    for kind in ("LINE", "ARC", "VIA"):
+        with pytest.raises(ValueError, match="走线或过孔"):
+            check(raw + atom(kind, "extra", layerId=1, netName=""))
+    with pytest.raises(ValueError, match="布线证据"):
+        check(raw + atom("LINE", "extra"))
+    with pytest.raises(ValueError, match="板框"):
+        check(raw[: raw.rfind(b'{"type":"BOARD"')])
+    with pytest.raises(ValueError, match="身份"):
+        check(plan=replace(scope, steps=(replace(step, primitive_id="other"),)))
+    with pytest.raises(ValueError, match="DOCUMENT_VERSION_CONFLICT"):
+        check(plan=replace(scope, document_versions=((pcb, "1"), ("d" * 16, "1"))))
+    with pytest.raises(ValueError, match="PROJECT_IDENTITY_MISMATCH"):
+        check(kind="CBB_PCB")
+    with pytest.raises(ValueError, match="归档基线"):
+        check(digest="0" * 64)
+    for drift in (
+        replace(state, locked=True),
+        replace(state, routed=None),
+        replace(state, placement=move.after),
+    ):
+        with pytest.raises(ValueError, match="读回"):
+            check(live=drift)
