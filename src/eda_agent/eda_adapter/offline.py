@@ -5,6 +5,7 @@ import math
 from dataclasses import dataclass
 from hashlib import sha256
 from io import BytesIO
+from typing import Any
 from zipfile import BadZipFile, ZipFile
 
 MAX_CODE_BYTES = 1 << 20
@@ -50,7 +51,16 @@ def _mapping(value: object) -> dict[str, object]:
 
 def read_pin_maps(payload: bytes) -> dict[str, dict[str, object]]:
     """保留原始引脚值和显式空网，不从位号、键名或缺失值猜测连接。"""
-    data = _mapping(
+    data = _read_netlist(payload)
+    components = _mapping(data.get("components"))
+    return {
+        uid: _mapping(_mapping(component).get("pinInfoMap"))
+        for uid, component in components.items()
+    }
+
+
+def _read_netlist(payload: bytes) -> dict[str, object]:
+    return _mapping(
         json.loads(
             payload.decode("utf-8-sig"),
             object_pairs_hook=_unique,
@@ -58,11 +68,34 @@ def read_pin_maps(payload: bytes) -> dict[str, dict[str, object]]:
             parse_float=_finite,
         )
     )
+
+
+def read_live_board(raw: object, rows: object) -> tuple[dict[str, object], list[dict[str, Any]]]:
+    """从原始网表关联实测器件。仅显式空字符串代表未连，拒绝重复键和孤立端点。"""
+    if not isinstance(raw, str) or not isinstance(rows, list):
+        raise ValueError("缺少完整的主板网表或器件清单")
+    data = _read_netlist(raw.encode("utf-8"))
     components = _mapping(data.get("components"))
-    return {
-        uid: _mapping(_mapping(component).get("pinInfoMap"))
-        for uid, component in components.items()
-    }
+    result: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for item in rows:
+        row = _mapping(item)
+        uid = row.get("unique_id")
+        if not isinstance(uid, str) or uid in seen or uid not in components:
+            raise ValueError("实测器件身份重复或与主板网表不一致")
+        seen.add(uid)
+        pins = _mapping(_mapping(components[uid]).get("pinInfoMap"))
+        nets: dict[str, str] = {}
+        for number, info in pins.items():
+            net = _mapping(info).get("net")
+            if not isinstance(net, str) or net != net.strip():
+                raise ValueError(f"缺少明确网络证据：{uid}.{number}")
+            nets[number] = net
+        row["pin_nets"] = nets
+        result.append(row)
+    if seen != components.keys():
+        raise ValueError("主板网表包含未在器件清单中出现的身份")
+    return data, result
 
 
 @dataclass(frozen=True)

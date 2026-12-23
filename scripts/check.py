@@ -21,11 +21,6 @@ def main() -> int:
         PIP_DISABLE_PIP_VERSION_CHECK="1",
     )
     targets = [ROOT / "src", ROOT / "tests", ROOT / "scripts"]
-    contracts = ROOT / "contracts"
-    if contracts.is_dir():
-        targets.append(contracts)
-    else:
-        print("公共契约目录尚未建立，本次只检查现有源码、测试及脚本。", flush=True)
     commands = [
         ("pip", "check"),
         ("ruff", "check", str(ROOT)),

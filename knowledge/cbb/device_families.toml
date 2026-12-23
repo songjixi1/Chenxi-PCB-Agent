@@ -1,0 +1,23 @@
+# 仅用于历史资产语义检索与候选分类。不得据此选择实例、分配端口或授权写入。
+mcu_aliases = ["主控", "mcu", "单片机", "stm32", "mspm0", "gd32", "处理器"]
+mcu_terms = [
+    "stm32", "mspm0", "gd32", "esp32", "rp2040", "atmega", "stc8", "stc15",
+    "nrf52", "ch32", "cortex", "mcu",
+]
+logic = ["74hc", "74lvc", "74ahc", "74hct", "cd40", "sn74", "uc384", "ne555"]
+communication = [
+    "CH340", "CH341", "CP210", "FT232", "MAX485", "MAX3485", "SP3485",
+    "SN65HVD", "TJA1050", "MCP2551", "ADM485", "ISO3082", "W5500", "LAN8720",
+]
+
+# 主控需求文本中系列名称后允许的尾码格式。
+[controller_suffix]
+STM32 = "two_or_more"
+MSPM0 = "two_or_more"
+GD32 = "required"
+ESP32 = "optional_hyphen"
+RP2040 = "none"
+ATMEGA = "optional"
+STC = "starts_with_digit"
+CH32 = "required"
+NRF52 = "required"

@@ -41,3 +41,14 @@ Thumbs.db
 # 准备材料、探针索引仅限本地，发布前单独审查
 /preparation/
 /research/
+
+# Local LCEDA projects, installation data and release archives
+*.eprj3
+*.epro
+*.epru2
+*.zip
+*.whl
+*.sqlite3
+*.jsonl
+runtime.txt
+.worktrees/
