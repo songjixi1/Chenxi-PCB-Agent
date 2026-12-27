@@ -9,7 +9,7 @@ from typing import Any
 import contracts as c
 from eda_agent.module_engine.net_classifier import net_classes_for_preview
 
-from .generic_board import plan_pose, rot_pt
+from .generic_board import _orient_bottom, plan_pose, rot_pt
 
 Row = dict[str, Any]
 Mapping = dict[str, str]
@@ -91,6 +91,22 @@ def _geometry(part: Row) -> tuple[Any, ...]:
         shapes("pads"),
         shapes("holes"),
     )
+
+
+def _package_geometry(part: Row) -> tuple[Any, ...]:
+    """把已投影的底面实例还原到封装原坐标，母版和目标板使用同一基准。"""
+    pending = part.get("local_mirror_pending")
+    if pending is True and part["side"] != "Bottom":
+        raise ValueError("封装投影状态与板面不符")
+    if part["side"] == "Bottom" and pending is False:
+        # 底面投影是关于局部 X 轴的镜像，其逆变换相同。只处理副本，保留图板实读。
+        part = dict(
+            part,
+            pads=[dict(p) for p in part["pads"]],
+            holes=[dict(h) for h in part.get("holes", [])],
+        )
+        _orient_bottom(part)
+    return _geometry(part)
 
 
 def _masters(card: Row, parts: dict[str, Row], poses: dict[str, Row]) -> dict[str, Row]:
@@ -330,7 +346,7 @@ def _match(card: Row, board: Row, graph: c.UnifiedCircuitGraph, allow_separate: 
     domains: dict[str, list[str]] = {}
     targets = sorted(evidence.rows.items())
     for d, part in parts.items():
-        geometry = _geometry(masters[d]) if masters else None
+        geometry = _package_geometry(masters[d]) if masters else None
         domains[d] = [
             name
             for name, row in targets
@@ -347,7 +363,9 @@ def _match(card: Row, board: Row, graph: c.UnifiedCircuitGraph, allow_separate: 
                 )
             )
             and (
-                geometry == _geometry(row) if masters else part["footprint_uuid"] == row["fp_uuid"]
+                geometry == _package_geometry(row)
+                if masters
+                else part["footprint_uuid"] == row["fp_uuid"]
             )
         ]
     others = sorted(parts.keys() - {core})

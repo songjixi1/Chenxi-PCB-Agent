@@ -1,6 +1,42 @@
 "use strict";
 
 // 工程结构和自动识别共用服务端候选，不从画布选区或筛选结果拼出器件集合。
+// 检索只定位来源。全角、带空格的单位和方位说法归一，绝不据此推断接线。
+function moduleText(text) {
+  return String(text ?? "").normalize("NFKC").toLowerCase()
+    .replace(/(\d+(?:\.\d+)?)\s+(mv|ma|v|a|nf|uf|pf|mhz|khz)\b/g, "$1$2")
+    .replace(/([左右])(?:路|侧|边)(?=电机驱动|驱动|电机|$)/g, "$1侧");
+}
+
+function moduleWords(input) {
+  return moduleText(input).trim().replace(/[。?!]+$/, "")
+    .replace(/^(?:请)?(?:帮我)?(?:沿用|复用|查找|找出|找一下)(?:上次的|之前的|原来的)?/, "")
+    .replace(/([左右][侧前后])(?=电机驱动|驱动|电机)/g, "$1 ")
+    .split(/[\s,;\/|+、·]+/).filter(Boolean);
+}
+
+function moduleMatches(record, terms) {
+  return terms.every((t) => {
+    if (/^[a-z0-9_]+(?:[.-][a-z0-9_]+)*\*$/.test(t)) {
+      return new RegExp("(^|[^a-z0-9_.-])" + t.slice(0, -1).replace(/\./g, "\\.")).test(record);
+    }
+    if (!record.includes(t)) return false;
+    if (!/\d/.test(t) || !/^[a-z0-9_]+(?:[.-][a-z0-9_]+)*$/.test(t)) return true;
+    return new RegExp("(^|[^a-z0-9_.-])" + t.replace(/\./g, "\\.") + "(?![a-z0-9_.-])").test(record);
+  });
+}
+
+function moduleAlias(text) {
+  return /桥式驱动|[左右](路|侧|边)驱动|电机驱动/.test(text) ? "电机驱动 motor driver" : "";
+}
+
+function moduleScopeText(x) {
+  if (!x.frame_count) return "";
+  return x.members.length === x.frame_count
+    ? "完整分区 · "
+    : "区内局部 " + x.members.length + "/" + x.frame_count + " · ";
+}
+
 function moduleNameIssue(name) {
   const value = name.trim();
   if (!value || [...value].length > 48) return "模块名请填写 1 至 48 个字";
@@ -246,10 +282,13 @@ async function openModulePicker(structure) {
     checked: entry === initial,
     error: "",
     preview: null,
-    terms: [
+    terms: moduleText([
       entry.title,
       entry.anchor,
-      entry.summary,
+      entry.frame_count === entry.members.length ? entry.frame_title : "",
+      moduleAlias(entry.title + " " + (entry.frame_count === entry.members.length ? entry.frame_title || "" : "")),
+      ...(entry.signal_names || []),
+      ...Object.values(entry.supplier_parts || {}),
       ...entry.members,
       ...(entry.mpns || []),
       ...Object.keys(entry.ports || {}),
@@ -264,9 +303,7 @@ async function openModulePicker(structure) {
         ? "复位" : "",
     ]
       .filter(Boolean)
-      .join(" ")
-      .normalize("NFKC")
-      .toLowerCase(),
+      .join(" ")),
   }));
   const picked = () => groups.filter((x) => x.checked);
   const source = scan.source || base.source || host;
@@ -371,8 +408,8 @@ async function openModulePicker(structure) {
     }
     function filter() {
       query = search.value;
-      const terms = query.trim().normalize("NFKC").toLowerCase().split(/\s+/);
-      const match = groups.filter((item) => terms.every((t) => item.terms.includes(t)));
+      const terms = moduleWords(query);
+      const match = groups.filter((item) => moduleMatches(item.terms, terms));
       $("mtCount").textContent = (structure ? "工程结构 " : "候选 ") + match.length + " / " + groups.length + " 组";
       list.innerHTML = match
         .map(
@@ -380,7 +417,7 @@ async function openModulePicker(structure) {
             `<div data-group="${i}">
           <input type="checkbox" aria-label="勾选 ${esc(x.title)} ${esc(x.anchor)}" />
           <button type="button"><strong>${esc(x.title)}<em></em></strong>
-            <small>${structure ? (x.structure_group === null ? "整页 · " : "分组 · ") : ""}${x.members.length} 件　${esc(x.members.join("、"))}</small></button>
+            <small>${structure ? (x.structure_group === null ? "整页 · " : "分组 · ") : moduleScopeText(x)}${x.members.length} 件　${esc(x.members.join("、"))}</small></button>
         </div>`,
         )
         .join("");

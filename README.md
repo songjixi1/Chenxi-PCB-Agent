@@ -6,20 +6,28 @@
 
 从原理图找出一组电路，在 PCB 上标出你的要求，再回到嘉立创核对改动。
 
-[![Windows 试用版 0.4.15](https://img.shields.io/badge/Windows-0.4.15-1156a4?style=flat-square)](https://github.com/songjixi1/Chenxi-PCB-Agent/releases/tag/v0.4.15)
+[![Windows 试用版 0.4.16](https://img.shields.io/badge/Windows-0.4.16-1156a4?style=flat-square)](https://github.com/songjixi1/Chenxi-PCB-Agent/releases/tag/v0.4.16)
 [![Python 3.11 和 3.12](https://img.shields.io/badge/Python-3.11%20%7C%203.12-256676?style=flat-square)](docs/quickstart.md)
 [![随包离线案例 4 项](https://img.shields.io/badge/Examples-4%20offline-087869?style=flat-square)](docs/evidence.md)
 [![GPLv3](https://img.shields.io/badge/License-GPLv3-334c72?style=flat-square)](LICENSE)
 
-**[▶ 在线看演示](https://songjixi1.github.io/Chenxi-PCB-Agent/)**　·　**[下载 Windows 试用包](https://github.com/songjixi1/Chenxi-PCB-Agent/releases/download/v0.4.15/eda-hardware-agent-0.4.15-windows.zip)**　·　[快速上手](docs/quickstart.md)　·　[实测与局限](docs/evidence.md)　·　[更新记录](CHANGELOG.md)
+**[▶ 在线看演示](https://songjixi1.github.io/Chenxi-PCB-Agent/)**　·　**[下载 Windows 试用包](https://github.com/songjixi1/Chenxi-PCB-Agent/releases/download/v0.4.16/eda-hardware-agent-0.4.16-windows.zip)**　·　[快速上手](docs/quickstart.md)　·　[实测与局限](docs/evidence.md)　·　[更新记录](CHANGELOG.md)
 
 [<img src="docs/images/cover.jpg" alt="星罗引 · 点击播放晨曦解说的项目预览" width="840">](https://songjixi1.github.io/Chenxi-PCB-Agent/#preview)
 
-[70 秒快速预览](https://songjixi1.github.io/Chenxi-PCB-Agent/#preview)　·　[6 分 55 秒完整演示](https://songjixi1.github.io/Chenxi-PCB-Agent/#full)　·　[57 秒回到嘉立创](https://songjixi1.github.io/Chenxi-PCB-Agent/#eda)　·　[视频与字幕下载](https://github.com/songjixi1/Chenxi-PCB-Agent/releases/download/v0.4.15/xingluoyin-0.4.15-media.zip)
+[B 站实机演示 · 7 分 47 秒](https://www.bilibili.com/video/BV1c327zQEjZ/)　·　[70 秒快速预览](https://songjixi1.github.io/Chenxi-PCB-Agent/#preview)　·　[6 分 55 秒完整演示](https://songjixi1.github.io/Chenxi-PCB-Agent/#full)　·　[57 秒回到嘉立创](https://songjixi1.github.io/Chenxi-PCB-Agent/#eda)　·　[视频与字幕下载](https://github.com/songjixi1/Chenxi-PCB-Agent/releases/download/v0.4.15/xingluoyin-0.4.15-media.zip)
 
 **参赛复核**　[目标与实测](docs/evidence.md)　·　[四项离线案例](examples/README.md)　·　[三家模型答卷](docs/models/README.md)　·　[开发时间线](docs/history/development.md)
 
 </div>
+
+## 旧板上的电路，怎么搬到下一块板
+
+> “沿用上次的左路电机驱动。先告诉我缺什么料，哪些线要接出去。”
+
+星罗引会先找出对应的分区，列出命中的位号、待补的物料和对外接口。确认来源后，可以让它把一路派生成四路，逐路检查私有信号有没有串接。搜索和预检会保留原工程。
+
+[看三句对话与实板归档对照](docs/history-reuse.md)　·　[下载 0.4.16](https://github.com/songjixi1/Chenxi-PCB-Agent/releases/tag/v0.4.16)
 
 ## 从一条实际需求开始
 
@@ -42,7 +50,7 @@
 
 ## 选择一种体验方式
 
-1. **只看效果**　打开[在线演示](https://songjixi1.github.io/Chenxi-PCB-Agent/)，或解压[试用包](https://github.com/songjixi1/Chenxi-PCB-Agent/releases/download/v0.4.15/eda-hardware-agent-0.4.15-windows.zip)后双击 `先看效果.html`。不需要模型密钥。
+1. **只看效果**　打开[在线演示](https://songjixi1.github.io/Chenxi-PCB-Agent/)，或解压[试用包](https://github.com/songjixi1/Chenxi-PCB-Agent/releases/download/v0.4.16/eda-hardware-agent-0.4.16-windows.zip)后双击 `先看效果.html`。不需要模型密钥。
 2. **用示例验证**　在解压目录打开 PowerShell，运行下面的命令。首次联网安装 Python 依赖，随后用随包输入完成四项离线检查。无需打开 EDA 或注册日常 Skill。
 
 ```powershell
@@ -76,7 +84,7 @@ $eda-hardware-agent
 | [C · 温湿度板改版](examples/desktop-climate/README.md) | 对照增加接口前后的归档 | 保留 6 件，增加 J2 后物理引脚从 17 个增加到 21 个。错接反例定位到 J2.3、J2.4。 |
 | [D · 历史布局复用](examples/history-reuse/README.md) | 打乱位号、旋转并加入相同候选 | 正例复用 5 件，R1、R2 分别对应 R32、R31。当 R31、R99 无法区分时只保留 4 件。 |
 
-**模型能读懂结果吗？** OpenAI、Google、DeepSeek 在同一版本上各有一轮四题全部通过。Flash 首轮把未通过方案的电压填进了最终方案。可[查看全部答卷、失败原因与运行命令](docs/models/README.md)，也可直接用随包判分器复核。这组测试没有写入 EDA 工程。
+**模型能读懂结果吗？** OpenAI、Google、DeepSeek 在 0.4.15 上各有一轮四题全部通过。Flash 首轮把未通过方案的电压填进了最终方案。可[查看全部答卷、失败原因与运行命令](docs/models/README.md)，也可直接用随包判分器复核。这组测试没有写入 EDA 工程。
 
 ## 看懂实测结果
 

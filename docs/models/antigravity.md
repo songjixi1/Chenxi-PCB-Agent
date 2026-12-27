@@ -26,7 +26,10 @@ base = kit.parent
 model = "gemini-4-neon-medium"
 skill = base / "skills/eda-hardware-agent"
 task = (base / "task.txt").read_bytes()
-if hashlib.sha256(task).hexdigest() != "77cc01874ee2ab750ef0ff928c991ddbcbc0d61d4914159b81de64e4ea2a4666":
+if (
+    hashlib.sha256(task).hexdigest()
+    != "77cc01874ee2ab750ef0ff928c991ddbcbc0d61d4914159b81de64e4ea2a4666"
+):
     raise ValueError("请下载未经编辑的原题")
 py = Path((skill / "runtime.txt").read_text("utf-8-sig").strip()).resolve(strict=True)
 if not py.is_relative_to(base) or py.name.lower() != "python.exe":
@@ -38,22 +41,32 @@ answer = []
 if (base / "answer.json").exists():
     raise FileExistsError("请先保留上轮答卷")
 log = (base / "google-local.jsonl").open("x", encoding="utf8")
-p = subprocess.Popen([shutil.which("agy"), "acp", "--sandbox", "--add-dir", str(skill)],
-                     stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+p = subprocess.Popen(
+    [shutil.which("agy"), "acp", "--sandbox", "--add-dir", str(skill)],
+    stdin=subprocess.PIPE,
+    stdout=subprocess.PIPE,
+)
+
 
 def send(**data):
     data["jsonrpc"] = "2.0"
     p.stdin.write((json.dumps(data, ensure_ascii=False) + "\n").encode())
     p.stdin.flush()
 
+
 def ask(params):
     command = params["toolCall"].get("rawInput", {}).get("CommandLine", "")
     once = [v for v in params["options"] if v["kind"] == "allow_once"]
     print(command)
-    if command in pending and len(once) == 1 and input("本次执行该命令？输入 y 同意 ").strip() == "y":
+    if (
+        command in pending
+        and len(once) == 1
+        and input("本次执行该命令？输入 y 同意 ").strip() == "y"
+    ):
         pending.remove(command)
         return {"outcome": "selected", "optionId": once[0]["optionId"]}
     return {"outcome": "cancelled"}
+
 
 def invoke(number, method, **params):
     send(id=number, method=method, params=params)
@@ -76,14 +89,16 @@ def invoke(number, method, **params):
             return msg["result"]
     raise RuntimeError("ACP 已断开")
 
+
 try:
     invoke(1, "initialize", protocolVersion=1, clientCapabilities={})
     session = invoke(2, "session/new", cwd=str(kit), mcpServers=[])
     sid = session["sessionId"]
     if session["models"]["currentModelId"] != model:
         invoke(3, "session/set_model", sessionId=sid, modelId=model)
-    response = invoke(4, "session/prompt", sessionId=sid,
-                      prompt=[{"type": "text", "text": task.decode("utf8")}])
+    response = invoke(
+        4, "session/prompt", sessionId=sid, prompt=[{"type": "text", "text": task.decode("utf8")}]
+    )
     with (base / "answer.json").open("xb") as out:
         out.write("".join(answer).encode())
     if pending or response.get("stopReason") != "end_turn":

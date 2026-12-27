@@ -309,7 +309,7 @@ def _svg(record: Row, pcb: bool) -> str:
     return "".join(svg) + "</svg>"
 
 
-def _card(record: Row) -> Row:
+def _card(record: Row, *, render: bool = True) -> Row:
     parts, poses = record["parts"], record["poses"]
     has_sch = all(p.get("at") for p in parts.values())
     status = "PARTIAL" if poses else "SCHEMATIC_ONLY" if has_sch else "REFERENCE"
@@ -342,9 +342,9 @@ def _card(record: Row) -> Row:
         },
         pad_count=sum(len(parts[d]["pads"]) for d in poses),
         status=status,
-        schematic_svg=_svg(record, False),
-        pcb_svg=_svg(record, True),
     )
+    if render:
+        result.update(schematic_svg=_svg(record, False), pcb_svg=_svg(record, True))
     return result
 
 
@@ -502,7 +502,7 @@ def _mark_empty_pads(card: Row, pcb: Document | None, local_ids: dict[str, str])
                 pin["empty_pad_net"] = True
 
 
-def _native(marker: Row, base: Path) -> list[Row]:
+def _native(marker: Row, base: Path, *, render: bool = True) -> list[Row]:
     source = Path(marker["index"])
     snap = folder_snapshot(source)
     profile = get(source)["profile"]
@@ -563,9 +563,14 @@ def _native(marker: Row, base: Path) -> list[Row]:
                         lines,
                         nets,
                         title,
-                        str(notes.get(page) or "原生历史图页，网络名供定位，外部端口须逐脚核实。"),
-                    )
+                        str(
+                            (notes.get(page) if len(groups) == 1 else None)
+                            or "原生历史图页，网络名供定位，外部端口须逐脚核实。"
+                        ),
+                    ),
+                    render=render,
                 )
+                card["source_sha256"] = snap.archive_sha256
                 _mark_empty_pads(card, pcb, local_ids)
                 if gid and not poses:
                     mirrors[card["id"]] = (
@@ -763,7 +768,7 @@ def legacy_action(home: Path, data: Row) -> Row:
     )
 
 
-def _master_card(directory: Path, marker: Row) -> Row:
+def _master_card(directory: Path, marker: Row, *, render: bool = True) -> Row:
     base = directory.parents[2]
     mid, rev = directory.parent.name, int(directory.name)
     payload, item = standalone.load_master_package(base, mid, rev)
@@ -797,7 +802,8 @@ def _master_card(directory: Path, marker: Row) -> Row:
             item["summary"],
             module_id=mid,
             revision=rev,
-        )
+        ),
+        render=render,
     )
     card["source_name"] = str(item["provenance"].get("source_project") or item["name"])
     card["card_digest"] = item["card_digest"]
@@ -817,11 +823,11 @@ def _master_card(directory: Path, marker: Row) -> Row:
     return card
 
 
-def _standalone(base: Path, marker: Row) -> list[Row]:
+def _standalone(base: Path, marker: Row, *, render: bool = True) -> list[Row]:
     cards = []
     for path in sorted((base / "standalone_modules").glob("*/*/module_card.json")):
         try:
-            cards.append(_master_card(path.parent, marker))
+            cards.append(_master_card(path.parent, marker, render=render))
         except _BAD:
             continue
     return cards
@@ -952,8 +958,8 @@ def _from_result(marker: Row, result: Row, request: Row) -> Row | None:
     return record
 
 
-def _archived_card(home: Path, record: Row) -> Row:
-    card = _card(record)
+def _archived_card(home: Path, record: Row, *, render: bool = True) -> Row:
+    card = _card(record, render=render)
     aliases = record.get("verified_net_aliases")
     if aliases is None and record.get("source_run"):
         # 旧卡不重写。仅从与卡号和来源一致的成功提取记录补充别名。
@@ -1024,7 +1030,7 @@ def display_group(card: Row) -> str:
     return _key([card["library_id"], card["pad_count"], rows])
 
 
-def list_cards(home: Path, *, include_trashed: bool = False) -> list[Row]:
+def list_cards(home: Path, *, include_trashed: bool = False, render: bool = True) -> list[Row]:
     """仅读取当前绑定库。单个旧页或坏包不影响其他来源。"""
     try:
         marker = bound_library(home)
@@ -1038,14 +1044,14 @@ def list_cards(home: Path, *, include_trashed: bool = False) -> list[Row]:
                 continue
             record = get(path)
             if record["library_id"] == marker["library_id"] and record["id"] == path.stem:
-                cards.append(_archived_card(home, record))
+                cards.append(_archived_card(home, record, render=render))
         except _BAD:
             continue
     try:
-        cards.extend(_native(marker, base))
+        cards.extend(_native(marker, base, render=render))
     except _BAD:
         pass
-    cards.extend(_standalone(base, marker))
+    cards.extend(_standalone(base, marker, render=render))
     cards = [annotate(base, _label(base, card)) for card in cards]
     if not include_trashed:
         cards = [card for card in cards if not card.get("trashed")]

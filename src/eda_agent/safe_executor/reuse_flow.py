@@ -60,11 +60,27 @@ def search_cards(home: Path, data: Row) -> Row | None:
         return None
     from .module_catalog import list_cards
 
-    choices = [card for card in list_cards(home) if card["id"] == key]
+    choices = [card for card in list_cards(home, render=False) if card["id"] == key]
     if len(choices) != 1:
         return dict(status="NO_MATCH", candidates=[], reason="当前绑定库中没有唯一对应卡片")
     c = choices[0]
-    return dict(status="FOUND", source_priority="CATALOG", candidates=[card_candidate(c)])
+    result = card_candidate(c)
+    # 通过卡号指定母版时同样核对用户传入的目标上限，不能绕开工况冲突。
+    required = data.get("conditions")
+    if not isinstance(required, dict):
+        required = data.get("operating_conditions")
+    if isinstance(required, dict) and required:
+        from .reuse_conditions import evaluate_conditions
+
+        grade, reasons, gaps = evaluate_conditions(
+            "",
+            [str(x) for x in c.get("applicable_conditions", [])],
+            required,
+            has_topology_proof=c.get("source_type") == "STANDALONE",
+        )
+        result.update(suitability=grade, evaluation_reasons=reasons, differences=gaps)
+    status = "INCOMPATIBLE" if result["suitability"] == "INCOMPATIBLE" else "FOUND"
+    return dict(status=status, source_priority="CATALOG", candidates=[result])
 
 
 def card_candidate(card: Row) -> Row:
@@ -91,7 +107,9 @@ def card_candidate(card: Row) -> Row:
         )
         if k in card
     }
-    candidate.update(candidate_id=card["id"], suitability="REFERENCE_ONLY")
+    candidate.update(
+        candidate_id=card["id"], suitability="REFERENCE_ONLY", catalog_status=card["status"]
+    )
     if candidate["source_type"] == "STANDALONE":
         candidate["source_type"] = "STANDALONE_MASTER"
     return candidate

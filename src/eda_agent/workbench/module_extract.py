@@ -16,7 +16,8 @@ from eda_agent.safe_executor.connector_groups import connector_candidates
 from eda_agent.safe_executor.historical_source import folder_snapshot
 from eda_agent.safe_executor.local_bindings import bound_library
 from eda_agent.safe_executor.local_design import _framed_capacitors
-from eda_agent.safe_executor.local_library import _derive_from_library_page
+from eda_agent.safe_executor.local_library import _derive_from_library_page, _page_source
+from eda_agent.safe_executor.local_skill import get
 
 Row = dict[str, Any]
 
@@ -34,7 +35,10 @@ def _label(candidate: Row, parts: Row) -> str:
     ref = candidate["anchor"]
     hint = (candidate.get("model_inference") or {}).get("hint", "")
     if candidate.get("title"):
-        return f"{candidate['title']} · {ref}"
+        title = " ".join(str(candidate["title"]).split())
+        if re.search(rf"(?:^|[\s/·（(]){re.escape(ref)}[）)]?$", title):
+            return title
+        return f"{title} · {ref}"
     chip = parts[ref].get("mpn") or ""
     connectors = [
         d
@@ -107,10 +111,6 @@ def scan(archive: Path) -> list[Row]:
     if path.suffix.lower() not in {".eprj3", ".epro2"}:
         raise ValueError("请选择当前工程的本机快照")
     board = parse_layout_board(path)
-    parts = {p["des"]: p for p in board["components"]}
-    by_uid = {p["uid"]: p for p in parts.values()}
-    if not parts or len(parts) != len(board["components"]) or len(by_uid) != len(parts):
-        raise ValueError("来源器件为空或位号、身份不唯一")
     modules = build_dynamic_context(
         path,
         board=board,
@@ -118,7 +118,82 @@ def scan(archive: Path) -> list[Row]:
         include_rules=False,
         manual_index=ManualIndex(version="eda-agent/manuals/v1", records=[]),
     )["modules"]
-    extras = _framed_capacitors(path, modules, by_uid)
+    return scan_board(path, board, modules)
+
+
+def _frame_candidates(candidates: list[Row], groups: list[Row], parts: Row) -> list[Row]:
+    """分区保留原始范围，拓扑保留原有证据。相同成员仅展示一条。"""
+    if not groups:
+        return candidates
+    frame_by_ref = {ref: g for g in groups for ref in g["members"]}
+    exact, others = [], []
+    anchors: dict[str, int] = {}
+    covered: set[str] = set()
+    for item in candidates:
+        refs = set(item["members"])
+        if not refs or item["anchor"] not in refs:
+            continue
+        covered.update(refs)
+        group = frame_by_ref.get(item["anchor"])
+        if group and all(frame_by_ref.get(ref) is group for ref in refs):
+            item.update({k: group[k] for k in ("page", "sheet", "frame_id", "frame_title")})
+            item["frame_count"] = len(group["members"])
+            if len(refs) == item["frame_count"]:
+                exact.append(item)
+                continue
+            anchor = item["anchor"]
+            anchors[anchor] = max(anchors.get(anchor, 0), len(refs))
+        others.append(item)
+
+    # 从板上实际引脚重新计算完整分区的跨界网络。模块扩大后旧端口可能已变成内部网。
+    nets = {ref: {n for n in part.get("pin_nets", {}).values() if n} for ref, part in parts.items()}
+    endpoints: dict[str, set[str]] = {}
+    for ref, names in nets.items():
+        for net in names:
+            endpoints.setdefault(net, set()).add(ref)
+    known = {(c["page"], c["frame_id"]) for c in exact}
+    complete = []
+    for group in groups:
+        refs = set(group["members"])
+        if (group["page"], group["frame_id"]) in known or any(not nets[r] for r in refs):
+            continue
+        # 已在较大电路中的单件不再单列。缺少独立拓扑的分区只作原图范围参考。
+        if len(refs) == 1 and refs <= covered:
+            continue
+        anchor = min(refs, key=lambda r: (-len(parts[r]["pin_nets"]), -anchors.get(r, 0), r))
+        boundary = sorted({n for r in refs for n in nets[r] if not endpoints[n] <= refs})
+        complete.append(
+            dict(
+                group,
+                title=group["frame_title"],
+                module_id=f"frame:{group['page']}:{group['frame_id']}",
+                anchor=anchor,
+                core_members=group["members"],
+                inferred_members=[],
+                frame_count=len(refs),
+                ports={"EXTERNAL": boundary},
+                model_inference=dict(category="SCHEMATIC_FRAME", hint="原理图分区"),
+                verified_state="schematic_frame_reference_only",
+            )
+        )
+    # 先列原图与拓扑一致的电路，再列完整分区和原有子电路，单件参考排后。
+    return (
+        exact
+        + [c for c in complete if c["frame_count"] > 1]
+        + others
+        + [c for c in complete if c["frame_count"] == 1]
+    )
+
+
+def scan_board(path: Path, board: Row, modules: list[Row]) -> list[Row]:
+    """工作台与指定历史来源共用整板候选，不重复构建电路树。"""
+    path = path.resolve(strict=True)
+    parts = {p["des"]: p for p in board["components"]}
+    by_uid = {p["uid"]: p for p in parts.values()}
+    if not parts or len(parts) != len(board["components"]) or len(by_uid) != len(parts):
+        raise ValueError("来源器件为空或位号、身份不唯一")
+    groups: list[Row] = []
+    extras = _framed_capacitors(path, modules, by_uid, groups, board)
     candidates = connector_candidates(board, "", path)
     for mod in modules:
         core = sorted(
@@ -147,7 +222,7 @@ def scan(archive: Path) -> list[Row]:
         raise ValueError("识别期间工程发生变化，请重新读取")
     seen: set[tuple[str, ...]] = set()
     out = []
-    for item in candidates:
+    for item in _frame_candidates(candidates, groups, parts):
         key = tuple(sorted(item["members"]))
         if not key or key in seen or item.get("anchor") not in key:
             continue
@@ -157,6 +232,22 @@ def scan(archive: Path) -> list[Row]:
         title = title or "候选模块"
         anchor = parts[item["anchor"]]
         hint = (item.get("model_inference") or {}).get("hint") or "候选模块"
+        summary = f"{hint}，基准 {anchor['des']}，共 {len(key)} 件。"
+        if item.get("frame_title"):
+            size = item["frame_count"]
+            scope = "完整分区" if size == len(key) else f"{size} 件中的局部电路"
+            summary += f"原图「{item['frame_title']}」{scope}。"
+        if item.get("inferred_members"):
+            summary += (
+                "按同框同轨推断的电容包括"
+                + "、".join(p["designator"] for p in item["inferred_members"])
+                + "。"
+            )
+        summary += (
+            "按分区保留成员，功能与连接需核实。"
+            if item["model_inference"]["category"] == "SCHEMATIC_FRAME"
+            else "按原板连接识别，复用前需核实工况。"
+        )
         out.append(
             dict(
                 item,
@@ -166,8 +257,27 @@ def scan(archive: Path) -> list[Row]:
                 source_project=str(path),
                 source_sha256=board["archive_sha256"],
                 title=title,
-                summary=f"{hint}，基准 {anchor['des']}，共 {len(key)} 件。按原板连接识别，复用前需核实工况。",
+                summary=summary,
                 mpns=sorted({parts[ref]["mpn"] for ref in key if parts[ref].get("mpn")}),
+                signal_names=sorted(
+                    {net for ref in key for net in parts[ref].get("pin_nets", {}).values() if net}
+                ),
+                supplier_parts={
+                    ref: codes[0]
+                    for ref in key
+                    if (codes := (parts[ref].get("part_identity") or {}).get("Supplier Part"))
+                    and len(codes) == 1
+                },
+                packages=sorted(
+                    {
+                        name
+                        for ref in key
+                        for name in (parts[ref].get("part_identity") or {}).get(
+                            "Supplier Footprint", []
+                        )
+                        if name
+                    }
+                ),
                 anchor_xy=[anchor["x"], anchor["y"]],
             )
         )
@@ -304,6 +414,25 @@ def eligible_for_personal(previewed: Row) -> bool:
     return not previewed["missing"] and result["ok"] is True
 
 
+def _preview_board(path: Path, candidate: Row) -> Row:
+    """原生定义页的 PCB 可能是子板。按图页身份与派生器选择同一块板。"""
+    page = candidate.get("page")
+    if path.suffix.lower() != ".eprj3" or not page:
+        return parse_layout_board(path)
+    snap = folder_snapshot(path)
+    if snap.archive_sha256 != candidate["source_sha256"]:
+        raise ValueError("历史来源已变化，请重新检索并核对模块")
+    if sum(s.document.uuid == page for s in snap.sheets) != 1:
+        raise ValueError("无法唯一定位所选原理图页，请重新核对来源")
+    profile = get(path).get("profile") or {}
+    _, pcb, board = _page_source(snap, page, profile.get("pcbs") or {}, path)
+    if not pcb or not board:
+        raise ValueError("此图页未找到唯一的已装配 PCB，请核对对应定义页和板面")
+    if board["pcb_doc_uuid"] != pcb.uuid:
+        raise ValueError("所选图页与实际 PCB 身份不一致")
+    return board
+
+
 def preview(home: Path, archive: Path, candidate: Row, title: str) -> Row:
     """仅使用服务端扫描出的候选。派生器不落盘，材料缺失仍可核对几何。"""
     path = archive.resolve(strict=True)
@@ -325,7 +454,7 @@ def preview(home: Path, archive: Path, candidate: Row, title: str) -> Row:
     name = title.strip() or candidate["title"]
     if len(name) > 96 or any(ord(ch) < 32 for ch in name):
         raise ValueError("请使用最多 96 字的单行名称")
-    board = parse_layout_board(path)
+    board = _preview_board(path, candidate)
     anchor = candidate["anchor"]
     by_ref = {p["des"]: p for p in board["components"]}
     if board["archive_sha256"] != candidate["source_sha256"] or not set(refs) <= by_ref.keys():

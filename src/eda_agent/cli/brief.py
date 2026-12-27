@@ -185,9 +185,33 @@ def brief(action: str, result: Row, path: Path) -> Row:
             _pick(item, "rail connector protection branch_count")
             for item in paths.get("power_domains", [])
         ]
+    if action == "index":
+        out.update(_pick(result, "reason fallback standalone_count personal_count"))
     if isinstance(result.get("candidates"), list):
         rows = result["candidates"]
         out["candidate_count"] = len(rows)
+
+        # 对话先读各个来源的命中证据和待核项，整页明细、补料表仍保留在源回执中。
+        def index_item(c: Row, keys: str) -> Row:
+            v = _pick(c, keys)
+            if action != "index":
+                return v
+            v.update(_pick(c, "match_fields catalog_status frame_title frame_count anchor"))
+            if check := c.get("source_check"):
+                v["source_check"] = {key: _sample(value, 8) for key, value in check.items()}
+                if "missing_materials" in check:
+                    v.pop("missing_materials", None)
+            if c.get("members"):
+                v["member_count"] = len(c["members"])
+            for k in ("members", "missing_materials", "differences"):
+                if k in v:
+                    v[k] = _sample(v[k], 12 if k == "members" else 6)
+            if "material_proposals" in v:
+                v["proposed_refs"] = _sample(sorted(v.pop("material_proposals") or {}), 8)
+            if c.get("suitability") == "INCOMPATIBLE":
+                v["evaluation_reasons"] = _sample(c.get("evaluation_reasons", []), 3)
+            return v
+
         if rows and all(c.get("display_group") for c in rows):
             groups: dict[str, Row] = {}
             for c in rows:
@@ -195,25 +219,29 @@ def brief(action: str, result: Row, path: Path) -> Row:
                     c["display_group"],
                     dict(
                         title=c.get("title"),
-                        members=c.get("members"),
+                        members=_sample(c.get("members"), 12),
                         sources=[],
                     ),
                 )
                 group["sources"].append(
-                    _pick(
+                    index_item(
                         c,
                         "candidate_number candidate_id source_type suitability "
                         "missing_materials material_proposals",
                     )
                 )
             out["groups"] = list(groups.values())[:5]
+            for group in out["groups"]:
+                if len(group["sources"]) > 4:
+                    group["omitted_sources"] = len(group["sources"]) - 4
+                    group["sources"] = group["sources"][:4]
             out["omitted_groups"] = max(0, len(groups) - 5)
             out["selection"] = (
                 "按来源编号选择。图页或归档用 channels，独立母版用 instances。展开差异并核对逐脚与工况。"
             )
         else:
             out["candidates"] = [
-                _pick(
+                index_item(
                     c,
                     "candidate_number candidate_id module_id source_type title members suitability "
                     "differences label conflicts probe_status missing_materials material_proposals",

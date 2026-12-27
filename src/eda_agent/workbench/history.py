@@ -194,6 +194,10 @@ class History:
                         "anchor",
                         "members",
                         "mpns",
+                        "signal_names",
+                        "supplier_parts",
+                        "frame_title",
+                        "frame_count",
                         "ports",
                     )
                     if action == "structure":

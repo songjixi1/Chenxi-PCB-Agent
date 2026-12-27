@@ -18,8 +18,10 @@ from eda_agent.pcb_organizer.generic_board import layout_geometry, measure_pad_d
 from eda_agent.pcb_organizer.layout_preflight import writable
 from eda_agent.pcb_organizer.layout_preview import render_layout_preview_svg
 
+from . import reuse_search
 from .historical_source import _meta, folder_snapshot
 from .local_skill import Row, get, put
+from .reuse_conditions import evaluate_conditions as _evaluate_conditions
 from .stage1_ledger import digest
 
 
@@ -40,6 +42,10 @@ def _extract_subcircuits(sheet: Any, parts: list[Row]) -> list[Row]:
         gid = uid_to_group.get(str(part.get("uid") or ""), "")
         if gid and gid in group_titles:
             by_group.setdefault(gid, []).append(part)
+    if by_group and sum(map(len, by_group.values())) < len(parts):
+        occupied = {m["uid"] for group in by_group.values() for m in group}
+        by_group[""] = [part for part in parts if part["uid"] not in occupied]
+        group_titles[""] = "未分组"
     if len(by_group) <= 1:
         return []
     subcircuits: list[Row] = []
@@ -388,110 +394,87 @@ def search(home: Path, run: Path, path: Path, board: Row) -> tuple[Row, dict[str
     return history, cards
 
 
-def _tokens(query: str) -> list[str]:
-    return [tok.casefold() for tok in re.split(r"[\s,，;；/|+]+", query.strip()) if tok.strip()]
-
-
-def _evaluate_conditions(
-    candidate_text: str,
-    recorded_conditions: list[str],
-    required: Row | None,
-    *,
-    has_topology_proof: bool,
-) -> tuple[str, list[str], list[str]]:
-    """根据实际工况、资料边界与拓扑证据判定复用级别，绝不凭“以前用过”判完全适用。"""
-    reasons: list[str] = []
-    gaps: list[str] = []
-    if not required:
-        if has_topology_proof:
-            return (
-                "PARTIAL_ADJUST",
-                ["缺少本次目标工况输入，须核对原厂手册与实际供电/负载后再确认复用"],
-                ["未提供本次工况上限"],
-            )
-        return (
-            "REFERENCE_ONLY",
-            ["缺少独立逐脚拓扑与工况核验，仅可作为电路参考"],
-            ["未提供逐脚拓扑与本次工况"],
-        )
-
-    req_v = required.get("voltage_max_v")
-    req_i = required.get("current_peak_a")
-    # 仅从显式记录的适用工况/备注中解析电压电流上限，绝不把原理图普通网络名（如 5V/12V/3V3）误当器件耐压上限。
-    recorded_text = " ".join(str(x) for x in recorded_conditions if str(x).strip())
-
-    # 解析历史记录中显式写明的电压/电流上限（如 "12V"、"3.6A"、"max 24V"）
-    volt_hits = [float(m) for m in re.findall(r"(\d+(?:\.\d+)?)\s*[Vv]\b", recorded_text)]
-    curr_hits = [float(m) for m in re.findall(r"(\d+(?:\.\d+)?)\s*[Aa]\b", recorded_text)]
-
-    incompatible = False
-    needs_adjust = False
-    if isinstance(req_v, (int, float)) and req_v > 0:
-        if volt_hits:
-            max_recorded_v = max(volt_hits)
-            if req_v > max_recorded_v:
-                incompatible = True
-                reasons.append(f"目标最高电压 {req_v} V 超出历史记录电压 {max_recorded_v} V")
-            else:
-                reasons.append(
-                    f"目标最高电压 {req_v} V 在历史记录电压 {max_recorded_v} V 范围内（仍须以原厂手册为准）"
-                )
-        else:
-            gaps.append(f"历史记录未标明耐压上限，须按原厂手册核对 {req_v} V 工况")
-    if isinstance(req_i, (int, float)) and req_i > 0:
-        if curr_hits:
-            max_recorded_i = max(curr_hits)
-            if req_i > max_recorded_i:
-                incompatible = True
-                reasons.append(f"目标峰值/堵转电流 {req_i} A 超出历史记录电流 {max_recorded_i} A")
-            else:
-                reasons.append(
-                    f"目标电流 {req_i} A 在历史记录 {max_recorded_i} A 范围内（仍须核对热与堵转时长）"
-                )
-        else:
-            gaps.append(f"历史记录未标明电流/堵转上限，须按原厂手册核对 {req_i} A 及散热条件")
-
-    if required.get("require_recalculation"):
-        needs_adjust = True
-        reasons.append("需按本次工况重算外围参数")
-
-    if incompatible:
-        return "INCOMPATIBLE", reasons, gaps
-    if not has_topology_proof:
-        return "REFERENCE_ONLY", reasons + ["仅有图页/料号线索，缺少逐脚拓扑证明，仅作参考"], gaps
-    if gaps:
-        return "INSUFFICIENT_EVIDENCE", reasons, gaps
-    if needs_adjust:
-        return "PARTIAL_ADJUST", reasons, gaps
-    return "EXACT_MATCH", reasons, gaps
-
-
 def _framed_capacitors(
-    archive: Path, modules: list[Row], by_uid: dict[str, Row]
+    archive: Path,
+    modules: list[Row],
+    by_uid: dict[str, Row],
+    frame_groups: list[Row] | None = None,
+    board: Row | None = None,
 ) -> dict[str, list[Row]]:
-    """共享电源器件只能作为归属推断。仅补齐唯一带标题分区内的同轨两脚电容。"""
+    """只推断独占分区内的同轨两脚电容。整板识别可同时取回原分区证据。"""
     from eda_agent.eda_adapter.cbb_sch_layout import _circuit
     from eda_agent.eda_adapter.schematic_frames import partition_frames
     from eda_agent.eda_adapter.schematic_organizer import _load_snapshot
 
     snap = _load_snapshot(archive)
+    pages: set[str] | None = None
+    if board is not None:
+        if board["archive_sha256"] != snap.archive_sha256:
+            raise ValueError("原理图与主板来自不同版本，请重新识别")
+        owner = next(
+            (
+                _meta(d).get("board")
+                for d in snap.documents
+                if d.kind == "PCB" and d.uuid == board["pcb_doc_uuid"]
+            ),
+            None,
+        )
+        pages = {o.page for o in snap.owners if owner and o.board == owner}
     frames: dict[tuple[str, str], Row] = {}
     slots: dict[str, tuple[str, str]] = {}
+    invalid: set[tuple[str, str]] = set()
     for sheet in snap.sheets:
+        page = sheet.document.uuid
+        if pages is not None and page not in pages:
+            continue
         bounds = partition_frames(sheet)
+        if not bounds:
+            continue
+        title = str(_meta(sheet.document).get("title") or "")
         for inst in sheet.instances:
-            if not inst.designator or not inst.uid or inst.uid not in by_uid:
+            if not inst.designator:
                 continue
             d = inst.source.data
             x = float(str(d["x"]))
             y = float(str(d["y"])) * (1 if d.get("yAxisDirection") == "up" else -1)
-            hits = [f for f in bounds if f["x1"] < x < f["x2"] and f["y1"] < y < f["y2"]]
-            if len(hits) == 1 and inst.designator == by_uid[inst.uid]["des"]:
-                key = (sheet.document.uuid, hits[0]["id"])
-                frames[key] = hits[0]
-                slots[inst.uid] = key
+            hits = [f for f in bounds if f["x1"] <= x <= f["x2"] and f["y1"] <= y <= f["y2"]]
+            # 框线、交叠、身份冲突和未同步的原图器件都会令整组范围不确定。
+            # 不能把剩余能对上的器件冒充原分区，也不能按同名标题跨框合并。
+            if (
+                len(hits) != 1
+                or not inst.uid
+                or inst.uid not in by_uid
+                or inst.designator != by_uid[inst.uid]["des"]
+                or inst.uid in slots
+                or x in (hits[0]["x1"], hits[0]["x2"])
+                or y in (hits[0]["y1"], hits[0]["y2"])
+            ):
+                invalid.update((page, f["id"]) for f in hits)
+                if inst.uid and inst.uid in slots:
+                    invalid.add(slots[inst.uid])
+                continue
+            key = (page, hits[0]["id"])
+            frames.setdefault(key, dict(hits[0], sheet=title, members=[]))["members"].append(
+                inst.designator
+            )
+            slots[inst.uid] = key
+    for key in invalid:
+        frames.pop(key, None)
+    slots = {u: key for u, key in slots.items() if key in frames}
     if not frames:
         return {}
+    if frame_groups is not None:
+        frame_groups.extend(
+            dict(
+                page=page,
+                sheet=f["sheet"],
+                frame_id=fid,
+                frame_title=f["title"],
+                members=sorted(f["members"]),
+            )
+            for (page, fid), f in frames.items()
+            if str(f["title"] or "").strip()
+        )
     partitions = _circuit(snap, allow_dangling_line_groups=True).partitions()
     claimed: set[str] = set()
     owners: dict[tuple[str, str], list[Row]] = {}
@@ -526,7 +509,11 @@ def _framed_capacitors(
         part = by_uid[uid]
         if not anchor or len(part.get("pin_nets", {})) != 2:
             continue
-        if not re.fullmatch(r"\s*[0-9]+(?:\.[0-9]+)?\s*[fpnumµμ]?f\s*", str(part.get("val")), re.I):
+        if not re.fullmatch(
+            r"\s*\d+(?:\.\d+)?\s*[fpnumµμ]?f(?:(?:\s*/\s*|\s+)\d+(?:\.\d+)?\s*v)?\s*",
+            str(part.get("val")),
+            re.I,
+        ):
             continue
         rails = mod.get("boundary_ports") or {}
         power = {str(v.get("net")).upper() for v in rails.get("POWER", [])}
@@ -561,7 +548,7 @@ def _inspect_explicit_source(source: Path, query: str, conditions: Row | None) -
             reason=f"指定的历史工程不存在或不可访问：{source}",
         )
     resolved = source.resolve(strict=True)
-    tokens = _tokens(query)
+    tokens = reuse_search.terms(query)
     candidates: list[Row] = []
 
     if resolved.suffix.lower() == ".epro2":
@@ -569,6 +556,7 @@ def _inspect_explicit_source(source: Path, query: str, conditions: Row | None) -
             board = parse_layout_board(resolved)
             ctx = build_dynamic_context(
                 resolved,
+                board=board,
                 functional_tree=True,
                 include_rules=False,
                 manual_index=ManualIndex(version="eda-agent/manuals/v1", records=[]),
@@ -582,75 +570,46 @@ def _inspect_explicit_source(source: Path, query: str, conditions: Row | None) -
                 fallback="INDEPENDENT_DESIGN",
                 reason=f"指定的历史归档无法读取：{exc}",
             )
-        from .connector_groups import connector_candidates
+        from eda_agent.workbench.module_extract import scan_board
 
-        candidates.extend(connector_candidates(board, query, resolved))
-        uid_to_part = {p["uid"]: p for p in board.get("components", [])}
+        by_ref = {part["des"]: part for part in board["components"]}
         try:
-            supply_candidates = _framed_capacitors(resolved, ctx.get("modules", []), uid_to_part)
-        except (ValueError, KeyError, TypeError, OSError):
-            # 原理图证据不完整时，仅返回原有拓扑候选，不凭位号或距离猜测。
-            supply_candidates = {}
-        for mod in ctx.get("modules", []):
-            anchor = mod.get("anchor_designator") or ""
-            member_uids = [u for ids in mod.get("sub_groups", {}).values() for u in ids]
-            members = [uid_to_part[u] for u in member_uids if u in uid_to_part]
-            core_members = sorted(m["des"] for m in members)
-            extras = supply_candidates.get(str(mod.get("module_id")), [])
-            members.extend(uid_to_part[e["uid"]] for e in extras)
-            mpns = sorted({str(m.get("mpn") or "") for m in members if m.get("mpn")})
-            packages = sorted(
-                {
-                    str((m.get("part_identity") or {}).get("Supplier Footprint", [""])[0])
-                    for m in members
-                    if (m.get("part_identity") or {}).get("Supplier Footprint")
-                }
+            rows = scan_board(resolved, board, ctx.get("modules", []))
+        except (ValueError, OSError, KeyError, TypeError) as exc:
+            return dict(
+                status="SOURCE_UNAVAILABLE",
+                source_priority="EXPLICIT_SOURCE",
+                source=str(resolved),
+                candidates=[],
+                reason=f"归档分组实读失败：{exc}",
             )
-            hint = str(mod.get("function_evidence", {}).get("hint") or "")
-            ports = {
-                role: [item.get("net") for item in items]
-                for role, items in (mod.get("boundary_ports") or {}).items()
-            }
-            searchable = " ".join(
-                [
-                    str(mod.get("module_id") or ""),
-                    anchor,
-                    hint,
-                    " ".join(mpns),
-                    " ".join(packages),
-                    " ".join(m["des"] for m in members),
-                    " ".join(str(n) for nets in ports.values() for n in nets if n),
-                ]
-            ).casefold()
-            matched_tokens = [t for t in tokens if t in searchable]
-            if tokens and not matched_tokens:
+        for candidate in rows:
+            selected_parts = [by_ref[ref] for ref in candidate["members"]]
+            missing = sorted(
+                p["des"]
+                for p in selected_parts
+                if not p.get("mpn") and p["des"] not in candidate["supplier_parts"]
+            )
+            if missing:
+                candidate["missing_materials"] = missing
+            evidence = reuse_search.match(candidate, tokens)
+            if evidence is None:
                 continue
-            suitability, reasons, gaps = _evaluate_conditions(
-                searchable, [], conditions, has_topology_proof=bool(members and ports)
-            )
-            candidates.append(
-                dict(
-                    source_project=str(resolved),
-                    source_type="EXPLICIT_ARCHIVE",
-                    module_id=mod.get("module_id"),
-                    anchor=anchor,
-                    core_members=core_members,
-                    inferred_members=extras,
-                    members=sorted(m["des"] for m in members),
-                    mpns=mpns,
-                    packages=packages,
-                    ports=ports,
-                    suitability=suitability,
-                    match_basis=matched_tokens or ["整板候选模块"],
-                    differences=gaps,
-                    evaluation_reasons=reasons,
-                    user_facts=dict(source="用户明确指定历史工程"),
-                    model_inference=dict(hint=hint, category=mod.get("category")),
-                    verified_state="historical_archive_unverified_for_new_board",
+            candidate.update(evidence)
+            candidate.setdefault("candidate_id", candidate.get("module_id"))
+            candidate.setdefault("match_basis", ["整板候选模块"])
+            candidate.setdefault("user_facts", dict(source="用户明确指定历史工程"))
+            candidate.setdefault("verified_state", "historical_archive_unverified_for_new_board")
+            if "suitability" not in candidate:
+                structural = candidate["model_inference"].get("category") == "SCHEMATIC_FRAME"
+                grade, reasons, gaps = _evaluate_conditions(
+                    "",
+                    [],
+                    conditions,
+                    has_topology_proof=bool(candidate["ports"]) and not structural,
                 )
-            )
-        for candidate in candidates:
-            candidate["source_sha256"] = board.get("archive_sha256")
+                candidate.update(suitability=grade, evaluation_reasons=reasons, differences=gaps)
+            candidates.append(candidate)
     elif resolved.suffix.lower() == ".eprj3":
         try:
             snap = folder_snapshot(resolved)
@@ -688,51 +647,54 @@ def _inspect_explicit_source(source: Path, query: str, conditions: Row | None) -
                 continue
             title = str(_meta(sheet.document).get("title") or "")
             board_name = str(pages.get(sheet.document.uuid) or "")
-            mpns = sorted(
-                {
-                    str(p_attrs.get("Manufacturer Part") or p_attrs.get("Device") or "")
-                    for p in parts
-                    for p_attrs in (p["attrs"] if isinstance(p.get("attrs"), dict) else {},)
-                    if p_attrs.get("Manufacturer Part") or p_attrs.get("Device")
-                }
+            page = sheet.document.uuid
+            mod = dict(
+                page=page, parts=parts, title=title, subcircuits=_extract_subcircuits(sheet, parts)
             )
-            nets = sorted({str(g.net) for g in sheet.groups if g.net})
-            searchable = " ".join(
-                [
-                    board_name,
-                    title,
-                    " ".join(mpns),
-                    " ".join(str(p["des"]) for p in parts),
-                    " ".join(nets),
-                ]
-            ).casefold()
-            matched_tokens = [t for t in tokens if t in searchable]
-            if tokens and not matched_tokens:
-                continue
-            suitability, reasons, gaps = _evaluate_conditions(
-                searchable, [], conditions, has_topology_proof=False
-            )
-            candidates.append(
-                dict(
+            for scope, _ in reuse_search.group_options(mod, []):
+                mpns = sorted(
+                    {
+                        p["attrs"]["Manufacturer Part"]
+                        for p in scope["parts"]
+                        if p["attrs"].get("Manufacturer Part")
+                    }
+                )
+                group = scope.get("scope_id")
+                candidate = dict(
                     source_project=str(resolved),
                     source_type="EXPLICIT_PROJECT",
                     source_sha256=snap.archive_sha256,
                     board=board_name,
-                    page=sheet.document.uuid,
-                    title=title,
-                    members=sorted(p["des"] for p in parts),
+                    page=page,
+                    title=scope["title"],
+                    candidate_id=group or page,
+                    members=sorted(p["des"] for p in scope["parts"]),
+                    supplier_parts={
+                        p["des"]: p["attrs"]["Supplier Part"]
+                        for p in scope["parts"]
+                        if p["attrs"].get("Supplier Part")
+                    },
                     mpns=mpns,
-                    nets=nets,
-                    subcircuits=_extract_subcircuits(sheet, parts),
-                    suitability=suitability,
-                    match_basis=matched_tokens or ["指定工程图页"],
+                    nets=[] if group else sorted({str(g.net) for g in sheet.groups if g.net}),
+                    subcircuits=scope["subcircuits"],
+                )
+                match = reuse_search.match(candidate, tokens, titles=[board_name])
+                if match is None:
+                    continue
+                grade, reasons, gaps = _evaluate_conditions(
+                    "", [], conditions, has_topology_proof=False
+                )
+                candidate.update(
+                    suitability=grade,
                     differences=gaps,
                     evaluation_reasons=reasons,
                     user_facts=dict(source="用户明确指定历史工程"),
-                    model_inference=dict(note="仅图页只读提取，须结合完整归档与手册逐脚核验"),
+                    model_inference=dict(note="图页只读提取，须逐脚核实连接与手册"),
                     verified_state="unverified",
+                    **match,
                 )
-            )
+                candidate.setdefault("match_basis", ["指定工程分组" if group else "指定工程图页"])
+                candidates.append(candidate)
     else:
         return dict(
             status="SOURCE_UNAVAILABLE",
@@ -753,6 +715,8 @@ def _inspect_explicit_source(source: Path, query: str, conditions: Row | None) -
             fallback="INDEPENDENT_DESIGN",
             reason="在用户指定的历史工程中未找到匹配模块（未擅自改查其他库），可转入自主设计",
         )
+    if tokens:
+        candidates.sort(key=reuse_search.rank)
     return dict(
         status="FOUND",
         source_priority="EXPLICIT_SOURCE",
@@ -765,11 +729,81 @@ def _inspect_explicit_source(source: Path, query: str, conditions: Row | None) -
     )
 
 
-def _proposal_terms(card: Row) -> str:
-    return " ".join(
-        str(p.get(k) or "")
-        for p in card.get("material_proposals", {}).values()
-        for k in ("supplier_part", "mpn", "package", "value")
+def _native_candidate(
+    mod: Row, current: Row, marker: Row, version: str, tokens: list[str], conditions: Row | None
+) -> Row | None:
+    # 实例可能只给出器件 UUID。优先沿图页卡片解析的器件定义取型号，避免把 UUID 当成料号。
+    mpns = sorted(
+        set(current.get("mpns", []))
+        | {
+            str(p["attrs"]["Manufacturer Part"])
+            for p in mod.get("parts", [])
+            if (p.get("attrs") or {}).get("Manufacturer Part")
+        }
+    )
+    exp: Row = mod["experience"] if isinstance(mod.get("experience"), dict) else {}
+    usage_text = str(mod.get("usage") or "")
+    recorded_conds = (
+        [str(x) for x in exp.get("conditions", [])]
+        if isinstance(exp.get("conditions"), list)
+        else []
+    )
+    refs = sorted(p["des"] for p in mod["parts"])
+    view = {
+        **current,
+        "title": current.get("title") or mod["title"],
+        "members": refs,
+        "mpns": mpns,
+        "nets": [n.get("net") for n in mod.get("nets", [])],
+    }
+    evidence = reuse_search.match(
+        view,
+        tokens,
+        titles=[mod.get("board"), mod["title"], mod.get("groups")],
+        notes=[usage_text, exp.get("inference"), exp.get("observations"), recorded_conds],
+    )
+    if evidence is None:
+        return None
+    suitability, reasons, gaps = _evaluate_conditions(
+        "",
+        recorded_conds,
+        conditions,
+        has_topology_proof=False,
+    )
+    return dict(
+        source_project=marker["index"],
+        library_id=marker["library_id"],
+        library_name=marker["name"],
+        source_type="NATIVE_LIBRARY_PAGE",
+        candidate_id=current.get("id") or mod.get("scope_id") or mod["page"],
+        source_sha256=version,
+        members=refs,
+        board=mod.get("board"),
+        page=mod.get("page"),
+        title=current.get("title") or mod.get("title"),
+        revision=mod.get("revision"),
+        definition=mod.get("definition"),
+        has_native_layout=(
+            current.get("status") == "COMPLETE" if mod.get("scope_id") else bool(mod.get("layout"))
+        ),
+        ports=current.get("ports", []),
+        anchor=current.get("anchor"),
+        mpns=mpns,
+        subcircuits=mod.get("subcircuits", []),
+        suitability=suitability,
+        **(evidence or {"match_basis": ["绑定库图页"]}),
+        differences=gaps,
+        evaluation_reasons=reasons,
+        user_facts=dict(
+            usage=mod.get("usage"),
+            observations=exp.get("observations", []),
+            conditions=recorded_conds,
+            verified_state=exp.get("verified_state", "unverified"),
+        ),
+        model_inference=dict(
+            inference=exp.get("inference", ""),
+            question=mod.get("question"),
+        ),
     )
 
 
@@ -785,8 +819,12 @@ def query_modules(home: Path, data: Row) -> Row:
     from .local_bindings import bound_library, library_assets_root
 
     query = str(data.get("query") or "").strip()
-    raw_cond = data.get("conditions") or data.get("operating_conditions")
-    conditions = raw_cond if isinstance(raw_cond, dict) else None
+    raw_cond = data.get("conditions")
+    if raw_cond is None:
+        raw_cond = data.get("operating_conditions")
+    if raw_cond is not None and not isinstance(raw_cond, dict):
+        raise ValueError("工况请用对象填写目标最高电压 voltage_max_v 或峰值电流 current_peak_a")
+    conditions = raw_cond
     explicit = data.get("source") or data.get("source_project") or data.get("archive")
     if explicit:
         return _inspect_explicit_source(Path(str(explicit)), query, conditions)
@@ -819,8 +857,13 @@ def query_modules(home: Path, data: Row) -> Row:
 
     catalog = []
     filtered_pages: set[str] = set()
-    if query or conditions or (assets_dir / "card_notes").is_dir():
-        catalog = list_cards(home, include_trashed=True)
+    if (
+        query
+        or conditions
+        or (assets_dir / "card_notes").is_dir()
+        or (assets_dir / "cards").is_dir()
+    ):
+        catalog = list_cards(home, include_trashed=True, render=False)
         index, filtered_pages, excluded = visible_index(index, catalog)
         catalog = [c for c in catalog if not c.get("trashed")]
         standalone_cards = [
@@ -828,17 +871,21 @@ def query_modules(home: Path, data: Row) -> Row:
         ]
 
     if not query and not conditions:
-        status = "EMPTY_LIBRARY" if (not index["modules"] and not standalone_cards) else "OK"
+        personal = [
+            c for c in catalog if c["source_type"] in ("EXPLICIT_ARCHIVE", "EXPLICIT_PROJECT")
+        ]
+        status = "OK" if index["modules"] or standalone_cards or catalog else "EMPTY_LIBRARY"
         return dict(
             status=status,
             source_priority="BOUND_LIBRARY",
+            personal_count=len(personal),
             standalone_count=len(standalone_cards),
             **index,
         )
 
     from .reuse_flow import card_candidate
 
-    tokens = _tokens(query)
+    tokens = reuse_search.terms(query)
     stored = []
     native_cards: dict[str, list[Row]] = {}
     masters: dict[tuple[str, int], Row] = {}
@@ -851,26 +898,16 @@ def query_modules(home: Path, data: Row) -> Row:
             entry["source_type"] == "NATIVE_LIBRARY_PAGE" and entry["page"] in filtered_pages
         ):
             continue
-        terms = " ".join(
-            [
-                entry["title"],
-                entry["description"],
-                entry["source_name"],
-                *entry["members"],
-                *entry["mpns"],
-                *entry["ports"],
-                *entry.get("supplier_parts", {}).values(),
-                _proposal_terms(entry),
-            ]
-        ).casefold()
-        if tokens and not all(token in terms for token in tokens):
+        evidence = reuse_search.match(entry, tokens)
+        if evidence is None:
             continue
         card_row = card_candidate(entry)
-        card_row["match_basis"] = tokens
+        card_row.update(evidence)
+        card_row.setdefault("match_basis", ["已保存的卡片"])
         card_row["differences"] = ["已整理的历史卡片，需核实本次工况和端口，不能视为已验证产品"]
         stored.append(card_row)
 
-    if not index["modules"] and not standalone_cards and not stored:
+    if not index["modules"] and not standalone_cards and not catalog:
         return dict(
             status="EMPTY_LIBRARY",
             source_priority="BOUND_LIBRARY",
@@ -893,21 +930,22 @@ def query_modules(home: Path, data: Row) -> Row:
             dict(name=p.get("name"), net_class=p.get("net_class"), direction=p.get("direction"))
             for p in card.get("ports", [])
         ]
-        searchable = " ".join(
-            [
-                str(card.get("name") or ""),
-                str(master.get("title") or ""),
-                str(card.get("summary") or ""),
-                " ".join(str(x) for x in card.get("applicable_conditions", [])),
-                " ".join(mpns),
-                " ".join(str(p.get("name") or "") for p in ports),
-            ]
-        ).casefold()
-        matched_tokens = [t for t in tokens if t in searchable]
-        if tokens and not matched_tokens:
+        view = {
+            **master,
+            "name": card.get("name"),
+            "mpns": mpns,
+            "members": master.get("members")
+            or [p.get("designator") for p in card.get("components", [])],
+            "ports": [p.get("name") for p in ports],
+            "module_id": card["module_id"],
+        }
+        evidence = reuse_search.match(
+            view, tokens, notes=[card.get("summary"), card.get("applicable_conditions")]
+        )
+        if evidence is None:
             continue
         suitability, reasons, gaps = _evaluate_conditions(
-            searchable,
+            "",
             [str(x) for x in card.get("applicable_conditions", [])],
             conditions,
             has_topology_proof=True,
@@ -926,7 +964,7 @@ def query_modules(home: Path, data: Row) -> Row:
                 mpns=mpns,
                 ports=ports,
                 suitability=suitability,
-                match_basis=matched_tokens or ["独立母版"],
+                **(evidence or {"match_basis": ["独立母版"]}),
                 differences=gaps,
                 evaluation_reasons=reasons,
                 user_facts=dict(
@@ -949,100 +987,13 @@ def query_modules(home: Path, data: Row) -> Row:
             and all(p["attrs"].get("Reuse Block") in definitions for p in mod["parts"])
         ):
             continue
-        page_cards = native_cards.get(mod["page"], [])
-        refs = sorted(p["des"] for p in mod["parts"])
-        current = next((c for c in page_cards if c["members"] == refs), {})
-        # 实例可能只给出器件 UUID。优先沿图页卡片解析的器件定义取型号，避免把 UUID 当成料号。
-        mpns = sorted(
-            set(current.get("mpns", []))
-            | {
-                str(p["attrs"]["Manufacturer Part"])
-                for p in mod.get("parts", [])
-                if (p.get("attrs") or {}).get("Manufacturer Part")
-            }
-        )
-        exp = mod.get("experience") if isinstance(mod.get("experience"), dict) else {}
-        usage_text = str(mod.get("usage") or "")
-        recorded_conds = (
-            [str(x) for x in exp.get("conditions", [])]
-            if isinstance(exp.get("conditions"), list)
-            else []
-        )
-        searchable = " ".join(
-            [
-                str(mod.get("board") or ""),
-                str(mod.get("title") or ""),
-                " ".join(c["title"] for c in page_cards),
-                " ".join(
-                    str(code) for c in page_cards for code in c.get("supplier_parts", {}).values()
-                ),
-                " ".join(_proposal_terms(c) for c in page_cards),
-                " ".join(refs),
-                usage_text,
-                str(exp.get("inference") or ""),
-                " ".join(str(x) for x in exp.get("observations", [])),
-                " ".join(recorded_conds),
-                " ".join(str(g) for g in mod.get("groups", []) if g),
-                " ".join(mpns),
-                " ".join(str(n.get("net") or "") for n in mod.get("nets", [])),
-            ]
-        ).casefold()
-        matched_tokens = [t for t in tokens if t in searchable]
-        if tokens and not matched_tokens:
-            continue
-        suitability, reasons, gaps = _evaluate_conditions(
-            searchable,
-            recorded_conds + ([usage_text] if usage_text else []),
-            conditions,
-            has_topology_proof=False,
-        )
-        candidates.append(
-            dict(
-                source_project=marker["index"],
-                library_id=marker["library_id"],
-                library_name=marker["name"],
-                source_type="NATIVE_LIBRARY_PAGE",
-                candidate_id=current.get("id") or mod["page"],
-                source_sha256=index["version"],
-                members=refs,
-                board=mod.get("board"),
-                page=mod.get("page"),
-                title=current.get("title") or mod.get("title"),
-                revision=mod.get("revision"),
-                definition=mod.get("definition"),
-                has_native_layout=bool(mod.get("layout")),
-                mpns=mpns,
-                subcircuits=mod.get("subcircuits", []),
-                suitability=suitability,
-                match_basis=matched_tokens or ["绑定库图页"],
-                differences=gaps,
-                evaluation_reasons=reasons,
-                user_facts=dict(
-                    usage=mod.get("usage"),
-                    observations=exp.get("observations", []),
-                    conditions=recorded_conds,
-                    verified_state=exp.get("verified_state", "unverified"),
-                ),
-                model_inference=dict(
-                    inference=exp.get("inference", ""),
-                    question=mod.get("question"),
-                ),
+        for scope, current in reuse_search.group_options(mod, native_cards.get(mod["page"], [])):
+            candidate = _native_candidate(
+                scope, current, marker, index["version"], tokens, conditions
             )
-        )
+            if candidate:
+                candidates.append(candidate)
 
-    order = {
-        "EXACT_MATCH": 0,
-        "PARTIAL_ADJUST": 1,
-        "INSUFFICIENT_EVIDENCE": 2,
-        "REFERENCE_ONLY": 3,
-        "INCOMPATIBLE": 4,
-    }
-    candidates.sort(
-        key=lambda c: (
-            order.get(str(c.get("suitability")), 9),
-            c.get("source_type") != "STANDALONE_MASTER",
-        )
-    )
     if not candidates:
         return dict(
             status="NO_MATCH",
@@ -1064,9 +1015,11 @@ def query_modules(home: Path, data: Row) -> Row:
         if matched_card:
             candidate["display_group"] = display_group(matched_card)
             candidate.setdefault("members", matched_card["members"])
+            candidate["catalog_status"] = matched_card["status"]
             for key in ("missing_materials", "material_proposals"):
                 if matched_card.get(key):
                     candidate[key] = matched_card[key]
+    candidates.sort(key=reuse_search.rank)
     top_status = (
         "INCOMPATIBLE"
         if all(c["suitability"] == "INCOMPATIBLE" for c in candidates)

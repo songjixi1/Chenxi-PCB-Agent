@@ -21,8 +21,10 @@ if ($LASTEXITCODE -ne 0) { throw '本次调用未完成' }
 import datetime, hashlib, http.client, json, os, re, subprocess, sys
 from pathlib import Path
 
+
 def now():
     return datetime.datetime.now().astimezone().isoformat(timespec="seconds")
+
 
 def checked(path, expected):
     data = path.read_bytes()
@@ -30,36 +32,68 @@ def checked(path, expected):
         raise ValueError("题面或 Skill 发生变化")
     return data.decode("utf-8-sig")
 
+
 def dump(name, value):
     (out / name).write_text(json.dumps(value, ensure_ascii=False, indent=2), "utf8")
+
 
 kit = Path.cwd()
 out = Path(sys.argv[2]).resolve()
 out.mkdir(parents=True, exist_ok=False)
-task = checked(Path(sys.argv[1]), "77cc01874ee2ab750ef0ff928c991ddbcbc0d61d4914159b81de64e4ea2a4666")
+task = checked(
+    Path(sys.argv[1]), "77cc01874ee2ab750ef0ff928c991ddbcbc0d61d4914159b81de64e4ea2a4666"
+)
 (out / "task.txt").write_bytes(task.encode("utf8"))
 skill = kit.parent / "skills/eda-hardware-agent"
 key = os.environ.pop("DEEPSEEK_API_KEY")
 model = "deepseek-flash"
-meta = dict(start=now(), host="DeepSeek Chat Completions + Windows PowerShell",
-            model=model, python=sys.version.split()[0], thinking="enabled",
-            cmd="python -I -X utf8 ../flash.py ../task.txt ../flash-out", responses=[])
+meta = dict(
+    start=now(),
+    host="DeepSeek Chat Completions + Windows PowerShell",
+    model=model,
+    python=sys.version.split()[0],
+    thinking="enabled",
+    cmd="python -I -X utf8 ../flash.py ../task.txt ../flash-out",
+    responses=[],
+)
 messages = [{"role": "user", "content": task}]
-names = {"read_skill": "先读取安装目录的 SKILL.md 和 runtime.txt，解释器绝对路径以代号返回。",
-         "run_public_examples": "使用该解释器，通过 PowerShell 依次运行版本命令和题面 A、B、C、D 的四条命令，逐条返回 JSON 和退出码。"}
-tools = [{"type": "function", "function": {"name": n, "description": d,
-          "parameters": {"type": "object", "properties": {}, "additionalProperties": False}}}
-         for n, d in names.items()]
-commands = ["verify.py --identity"] + [f"{x}/run.py --json" for x in
-            ["check-layout", "power-sense", "desktop-climate", "history-reuse"]]
+names = {
+    "read_skill": "先读取安装目录的 SKILL.md 和 runtime.txt，解释器绝对路径以代号返回。",
+    "run_public_examples": "使用该解释器，通过 PowerShell 依次运行版本命令和题面 A、B、C、D 的四条命令，逐条返回 JSON 和退出码。",
+}
+tools = [
+    {
+        "type": "function",
+        "function": {
+            "name": n,
+            "description": d,
+            "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
+        },
+    }
+    for n, d in names.items()
+]
+commands = ["verify.py --identity"] + [
+    f"{x}/run.py --json"
+    for x in ["check-layout", "power-sense", "desktop-climate", "history-reuse"]
+]
 trace = []
 used = []
 for turn in range(3):
-    data = dict(model=model, messages=messages, thinking={"type": "enabled"},
-                tools=tools, max_tokens=4096, temperature=0)
+    data = dict(
+        model=model,
+        messages=messages,
+        thinking={"type": "enabled"},
+        tools=tools,
+        max_tokens=4096,
+        temperature=0,
+    )
     client = http.client.HTTPSConnection("api.deepseek.com", timeout=75)
-    client.request("POST", "/chat/completions", json.dumps(data).encode(),
-                   {"Authorization": "Bearer " + key, "Content-Type": "application/json"})
+    client.request(
+        "POST",
+        "/chat/completions",
+        json.dumps(data).encode(),
+        {"Authorization": "Bearer " + key, "Content-Type": "application/json"},
+    )
     response = client.getresponse()
     if response.status != 200:
         raise RuntimeError(response.status)
@@ -81,7 +115,10 @@ for turn in range(3):
         if name not in names or name in used or json.loads(call["function"]["arguments"]) != {}:
             raise ValueError("拒绝额外操作")
         if name == "read_skill":
-            text = checked(skill / "SKILL.md", "738bc82fc850cf4585f6c974804313c2d1be7148aa07036ef68afc446608a626")
+            text = checked(
+                skill / "SKILL.md",
+                "738bc82fc850cf4585f6c974804313c2d1be7148aa07036ef68afc446608a626",
+            )
             py = Path((skill / "runtime.txt").read_text("utf-8-sig").strip()).resolve(strict=True)
             if not py.is_relative_to(kit.parent) or py.name.lower() != "python.exe":
                 raise ValueError("请使用本次隔离安装的解释器")
@@ -93,18 +130,33 @@ for turn in range(3):
             payload = []
             for part in commands:
                 args = "-I -X utf8 examples/" + part
-                code = "[Console]::OutputEncoding=[Text.Encoding]::UTF8; & $env:LOCAL_PY " + args + "; exit $LASTEXITCODE"
-                p = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", code],
-                                   env=dict(os.environ, LOCAL_PY=str(py)), capture_output=True, timeout=45)
+                code = (
+                    "[Console]::OutputEncoding=[Text.Encoding]::UTF8; & $env:LOCAL_PY "
+                    + args
+                    + "; exit $LASTEXITCODE"
+                )
+                p = subprocess.run(
+                    ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", code],
+                    env=dict(os.environ, LOCAL_PY=str(py)),
+                    capture_output=True,
+                    timeout=45,
+                )
                 if p.returncode:
                     raise RuntimeError((args, p.returncode))
                 value = json.loads(p.stdout.decode("utf-8-sig"))
                 if re.search(r"(?i)[a-z]:[\\/]|sk-|https?://|@|file://", str(value)):
                     raise ValueError("工具输出包含非预期字段")
-                payload.append(dict(command="<runtime-python> " + args, exit_code=p.returncode, output=value))
+                payload.append(
+                    dict(command="<runtime-python> " + args, exit_code=p.returncode, output=value)
+                )
             trace.extend(payload)
         used.append(name)
         dump("calls.json", trace)
-        messages.append(dict(role="tool", tool_call_id=call["id"],
-                             content=json.dumps(payload, ensure_ascii=False)))
+        messages.append(
+            dict(
+                role="tool",
+                tool_call_id=call["id"],
+                content=json.dumps(payload, ensure_ascii=False),
+            )
+        )
 ```

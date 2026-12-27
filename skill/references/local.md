@@ -61,6 +61,8 @@
 - `index` 支持：
   - `{"source": "<指定历史 .eprj3/.epro2>", "query": "...", "conditions": {"voltage_max_v": 12.6, "current_peak_a": 1.5}}`（第一优先级：只读提取指定历史工程，不换库、不入库）
   - `{"query": "电机驱动", "conditions": {...}}`（第二优先级：刷新并检索当前绑定库，按 `EXACT_MATCH`/`PARTIAL_ADJUST`/`REFERENCE_ONLY`/`INCOMPATIBLE`/`INSUFFICIENT_EVIDENCE`/`NO_MATCH`/`EMPTY_LIBRARY`/`UNAVAILABLE` 分级，无合适项返回 `fallback: "INDEPENDENT_DESIGN"`）
+  - `{"query":"左路电机驱动","preview_limit":1}` 对排名第一的来源做只读预检。`preview_limit` 接受 0 至 3 的整数，默认 0。位号和含数字的型号按完整标识匹配，用 `TPS5430*` 显式查系列。空格分隔的词须出现在同一来源。
+  - 先用 `--brief` 读 `match_fields`、`source_check` 和候选编号。简报最多列 5 组、每组 4 个来源，带省略数量。用 `show` 展开完整回执。取本次 `run` 作为 `reuse` 的 `index_run`，并传原 `candidate_number`，不要按界面行号猜测。
 - `note` 按 `revision` 记录 `description`（用户事实）、`conditions`、`inference`（模型推断）、`observations`（实测观察）。
 - `remember` 从历史 `.epro2` 或重开回执只读提取母版（零铜皮走线），存入当前库隔离目录。
 - `append` 仅在用户明确要求入库时向当前唯一绑定库追加指定模块并复验。

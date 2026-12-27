@@ -939,7 +939,14 @@ def dispatch(home: Path, action: str, data: Row, confirm: str | None) -> Row:
         from .local_design import query_modules
         from .reuse_flow import search_cards
 
+        limit = data.get("preview_limit", 0)
+        if type(limit) is not int or not 0 <= limit <= 3:
+            raise ValueError("preview_limit 只接受 0 到 3 的整数")
         result_index = search_cards(home, data) or query_modules(home, data)
+        if limit:
+            from .reuse_search import check_sources
+
+            check_sources(home, result_index.get("candidates", []), limit)
         result_index["run"] = run.name
         for number, item in enumerate(result_index.get("candidates", []), 1):
             item["candidate_number"] = number

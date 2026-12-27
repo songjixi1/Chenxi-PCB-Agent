@@ -1583,7 +1583,7 @@ async function showModuleCatalog(initialCard = "", inTrash = false, query = "", 
       <div class="inline">
         <label class="catalog-search">${icon("search")}
           <input id="moduleSearch" type="search" aria-label="查找历史模块"
-            placeholder="搜索用途、来源、型号、位号或模块 ID" autocomplete="off" />
+            placeholder="用空格组合搜索，如 左路驱动 U1" autocomplete="off" />
         </label>
         <span role="status" id="moduleCount">读取中…</span>
         <button id="moduleBin" class="outline">${inTrash ? icon("undo") + "返回模块库" : icon("trash") + "回收站"}</button>
@@ -1595,7 +1595,7 @@ async function showModuleCatalog(initialCard = "", inTrash = false, query = "", 
         <div class="scroll">
           ${inTrash ? `<p id="moduleHelp">AI 默认检索会跳过回收站中的来源。恢复后可再次检索。</p>` :
           `<details id="moduleHelp"><summary>如何添加模块</summary>
-            点“整板识别”，勾选需要的电路，查看图板和物料，再命名保存。想复用时，直接告诉 AI 需要什么电路，AI 会自动查库并核对。
+            已有分组可在工程结构里点“提取”。也可以点“整板识别”，区分完整分区和区内局部。想复用时直接告诉 AI 需要的功能和路数。
           </details>`}
           <div id="moduleList" aria-label="模块列表"></div>
         </div>
@@ -1635,7 +1635,7 @@ async function showModuleCatalog(initialCard = "", inTrash = false, query = "", 
     PARTIAL: "缺部分布局",
     REFERENCE: "仅供参考",
   };
-  const normalize = (s) => s.normalize("NFKC").toLowerCase();
+  const normalize = moduleText;
   const sourceName = (card) => ({
     NATIVE_LIBRARY_PAGE: "原生图页", STANDALONE: "独立母版",
     EXPLICIT_ARCHIVE: "归档卡片", EXPLICIT_PROJECT: "工程卡片",
@@ -1651,7 +1651,8 @@ async function showModuleCatalog(initialCard = "", inTrash = false, query = "", 
     groups.get(key(card)).push(i);
   });
   const records = cards.map((card) =>
-    normalize([card.id, card.title, card.description, card.source_name, card.module_id, card.source_project,
+    normalize([card.id, card.title, moduleAlias(card.title), card.description, card.source_name, card.module_id, card.source_project,
+      ...Object.values(card.materials || {}).flat(),
       sourceName(card), card.original_title, moduleMaterials(card).label, ...(card.applicable_conditions || []),
       ...Object.values(card.material_proposals || {}).flatMap((p) => [p?.supplier_part, p?.mpn, p?.package, p?.value]),
       ...Object.values(card.pin_details || {}).flat().flatMap((pin) => [pin.net, pin.board_net, pin.name]),
@@ -1743,7 +1744,13 @@ async function showModuleCatalog(initialCard = "", inTrash = false, query = "", 
       $("moduleConfirmTrash").onclick = submit;
     };
     if (!inTrash) $("moduleCopy").onclick = async () => {
-      const reference = `请检索历史模块卡片 ${card.id}，先核实工况、接口与逐脚连接，再判断能否复用。`;
+      const { missing, proposed } = moduleMaterials(card);
+      const reference = [
+        "请按卡号 " + card.id + " 检索历史模块，先核实当前工程、工况、接口和逐脚连接，检查已有器件，避免重复添加。",
+        missing.length ? "还有 " + missing.length + " 件待补料，请列出缺项和选型依据。" : "",
+        proposed.length ? "有 " + proposed.length + " 件补料建议，使用前请确认封装与引脚。" : "",
+        "只给出复用建议，不修改原板或库。",
+      ].filter(Boolean).join("");
       try {
         await navigator.clipboard.writeText(reference);
         message.textContent = "已复制模块引用，请粘贴到模型对话。";
@@ -1758,9 +1765,9 @@ async function showModuleCatalog(initialCard = "", inTrash = false, query = "", 
     bindModuleZoom(detail);
   }
   function filterCards() {
-    const terms = normalize(search.value).trim().split(/\s+/);
+    const terms = moduleWords(search.value);
     const indices = Array.from(groups.values()).map((group) =>
-      group.find((i) => terms.every((t) => records[i].includes(t)))
+      group.find((i) => moduleMatches(records[i], terms))
     ).filter((i) => i !== undefined);
     count.textContent = `${indices.length} / ${groups.size} 组`;
     list.innerHTML = indices.map((i) =>
