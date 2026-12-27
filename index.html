@@ -1,0 +1,249 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="description" content="星罗引把嘉立创 EDA 专业版里的原理图、PCB 和本机 Agent 连起来。观看实机演示，了解历史电路复用、板上批注和写回核对。">
+<meta property="og:title" content="星罗引 · 嘉立创 EDA 智能硬件设计助手">
+<meta property="og:image" content="https://songjixi1.github.io/Chenxi-PCB-Agent/cover.jpg">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 48 48'%3E%3Crect width='48' height='48' rx='12' fill='%230d2655'/%3E%3Cpath d='M24 3Q26 22 45 24Q26 26 24 45Q22 26 3 24Q22 22 24 3' fill='%2377efff'/%3E%3C/svg%3E">
+<title>星罗引 · 嘉立创 EDA 智能硬件设计助手</title>
+<meta name="description" content="观看星罗引的操作演示，从原理图定位电路、复用历史模块、批注布局，到在嘉立创 EDA 专业版中核对写回结果。">
+<style>
+:root{--ink:#102a43;--muted:#526a80;--line:#d9e6ed;--sea:#006d81;--pale:#ebf8f9}
+*{box-sizing:border-box}
+body{margin:0;color:var(--ink);font:16px/1.65 system-ui,"PingFang SC","Microsoft YaHei",sans-serif;background:linear-gradient(#eff9fb,white 530px) no-repeat}
+a{color:var(--sea);text-decoration:none}
+a:hover{text-decoration:underline;text-underline-offset:4px}
+:focus-visible{outline:3px solid #049bbb;outline-offset:3px}
+.wrap{width:min(1216px,92%);margin:auto}
+header{background:#ffffffed;border-bottom:1px solid var(--line)}
+nav,.brand,.actions,.tabs,.modes,.download,.info,footer{display:flex;align-items:center}
+nav,.tabs,.info,footer{justify-content:space-between}
+nav{min-height:74px}
+.brand{gap:9px;font-size:23px;font-weight:750;letter-spacing:.08em;color:var(--ink)}
+.brand small{font-size:12px;font-weight:550;letter-spacing:.02em;color:var(--muted);margin:6px 0 0 4px}
+.actions{gap:26px;font-size:14px;font-weight:550}
+.actions a:not(.install){color:var(--ink)}
+.install{background:var(--sea);color:white;border-radius:6px;padding:9px 17px}
+.install:hover{background:#005766;text-decoration:none}
+.hero{padding:48px 0 32px;position:relative;isolation:isolate}
+.hero svg{position:absolute;right:0;top:0;height:100%;width:29%;z-index:-1}
+h1,h2,p{margin:0}
+h1{font-size:clamp(28px,3.2vw,44px);line-height:1.32;letter-spacing:.01em}
+.hero p{color:var(--muted);margin-top:11px;font-size:17px}
+.tabs{border-bottom:1px solid var(--line);margin-bottom:20px}
+.modes{gap:30px}
+.modes a{display:flex;align-items:baseline;gap:8px;position:relative;color:var(--muted);padding:12px 0;font-weight:600}
+.modes small,.chapters time{font-size:13px;font-variant-numeric:tabular-nums;font-weight:500}
+.modes a[aria-current]{color:var(--sea)}
+.modes a[aria-current]:after{content:"";position:absolute;inset:auto 0 -1px;height:3px;background:#088ca0}
+.modes a:hover{text-decoration:none;color:var(--sea)}
+.download{gap:6px;font-size:14px;font-weight:550}
+.cinema{display:grid;grid-template-columns:minmax(0,1fr) clamp(265px,23vw,305px);gap:26px}
+.screen{position:relative;aspect-ratio:16/9;width:100%;align-self:start;overflow:hidden;background:#0a2339;border-radius:10px;box-shadow:0 10px 30px #132a4312}
+video{width:100%;height:100%;display:block}
+#failure{position:absolute;inset:0;text-align:center;align-content:center;background:#102a43;color:white;padding:14px}
+#failure a{display:inline-block;margin-top:8px;color:#8fedfa;text-decoration:underline}
+aside{display:flex;flex-direction:column;height:0;min-height:100%;border-bottom:1px solid var(--line)}
+aside h2{font-size:18px;padding:4px 0 12px}
+aside span{float:right;font-weight:400;font-size:13px;color:var(--muted);padding-top:5px}
+.chapters{overflow:auto;scrollbar-width:thin;scrollbar-color:#c3d9df transparent}
+.chapters a{display:flex;align-items:center;gap:13px;font-size:14px;color:var(--ink);padding:11px 9px;border-top:1px solid var(--line)}
+.chapters a:focus-visible{outline-offset:-3px}
+.chapters time{color:var(--sea);font-family:ui-monospace,Consolas,monospace}
+.chapters a:hover,.chapters a[aria-current]{background:var(--pale);text-decoration:none;color:#005b6b}
+.chapters a[aria-current]{box-shadow:inset 3px 0 #078b99;font-weight:650}
+.info{font-size:14px;color:var(--muted);gap:16px;margin:18px 0 48px}
+.info a{white-space:nowrap}
+.start{display:grid;grid-template-columns:1fr 1fr;gap:6%;padding:36px 0;border-top:1px solid var(--line)}
+.start h2{font-size:21px;margin-bottom:9px}
+.start p,details p{color:var(--muted);font-size:15px;margin-bottom:10px}
+.start a{font-size:15px;font-weight:600}
+details{border-top:1px solid var(--line);padding:19px 0}
+summary{cursor:pointer;font-weight:600}
+details p{max-width:920px;margin:14px 0}
+footer{padding:22px 0 38px;border-top:1px solid var(--line);font-size:14px;color:var(--muted)}
+.mobile{display:none}
+@media(max-width:1000px){
+.hero svg{width:20%}
+.cinema{grid-template-columns:100%;gap:0}
+aside{height:auto;min-height:0;margin:24px 0 10px}
+.chapters{display:grid;grid-template-columns:1fr 1fr;column-gap:20px}
+.info{margin:13px 0 30px}
+}
+@media(max-width:760px){
+h1{font-size:clamp(18px,6.1vw,29px);letter-spacing:0;text-wrap:balance}
+nav{min-height:62px}
+.hero{padding:28px 0 12px}
+.hero svg,.desktop,.brand small,.actions .guide{display:none}
+.hero p{font-size:15px;margin-top:9px}
+.brand{gap:4px;font-size:20px}
+.brand svg{width:32px}
+.actions{gap:14px;font-size:13px}
+.install{padding:8px 11px}
+.mobile{display:flex}
+.modes{width:100%;justify-content:space-between;gap:0}
+.modes a{flex-direction:column;align-items:center;font-size:14px;gap:1px;padding:11px 2px 8px}
+.modes small{font-size:12px}
+.tabs{margin-bottom:13px}
+.screen{border-radius:6px}
+.cinema{display:flex;flex-direction:column}
+.phone{margin-top:12px;justify-content:space-between;font-size:13px;color:var(--muted)}
+.chapters{grid-template-columns:1fr}
+aside h2{font-size:17px}
+.info{display:block;font-size:13px;margin:10px 0 24px}
+.info a{display:inline-block;margin-top:6px}
+.start{grid-template-columns:1fr;gap:24px;padding:24px 0}
+.start h2{font-size:19px}
+footer{font-size:12px;flex-wrap:wrap;gap:10px}
+}
+</style>
+</head>
+<body>
+<header><nav class="wrap" aria-label="项目导航">
+<a class="brand" href="#preview">
+<svg width="38" height="38" viewBox="0 0 40 40" aria-hidden="true">
+<path d="M4 13h7l5 5m-9 15 9-9M27 36v-7l-4-4" stroke="#11788e" stroke-width="2.4" fill="none"/>
+<g fill="white" stroke="#11788e" stroke-width="2.4"><circle cx="5" cy="13" r="2.7"/><circle cx="7" cy="33" r="2.7"/><circle cx="27" cy="35" r="2.7"/></g>
+<path d="M23 1Q25 14 39 16Q25 18 23 32Q21 18 8 16Q21 14 23 1Z" fill="#103551"/>
+<path d="M34 1Q35 5 39 6Q35 7 34 11Q33 7 29 6Q33 5 34 1Z" fill="#04a7b6"/>
+</svg>星罗引<small>v0.4.15</small></a>
+<div class="actions">
+<a class="guide" href="https://github.com/songjixi1/Chenxi-PCB-Agent/blob/main/docs/quickstart.md">快速上手</a>
+<a href="https://github.com/songjixi1/Chenxi-PCB-Agent">GitHub ↗</a>
+<a class="install" href="https://github.com/songjixi1/Chenxi-PCB-Agent/releases/download/v0.4.15/eda-hardware-agent-0.4.15-windows.zip">下载试用包</a>
+</div></nav></header>
+<main class="wrap">
+<div class="hero">
+<svg viewBox="0 0 360 170" aria-hidden="true">
+<g stroke="#a5d6de" stroke-width="1.5" fill="none">
+<path d="M18 100H98L140 58H218L243 83H340M65 123H99L151 71H195L233 109H296L316 129H347M178 37H243L266 60H312"/>
+<circle cx="18" cy="100" r="4"/><circle cx="65" cy="123" r="4"/><circle cx="178" cy="37" r="4"/><circle cx="342" cy="83" r="4"/><circle cx="349" cy="129" r="4"/><circle cx="316" cy="60" r="4"/>
+</g><path fill="#07899a" d="M244 52Q248 79 275 83Q248 87 244 114Q240 87 213 83Q240 79 244 52Z"/>
+<path fill="#5cb7c4" d="M279 24Q281 36 293 38Q281 40 279 52Q277 40 265 38Q277 36 279 24Z"/>
+</svg>
+<h1>嘉立创 EDA 智能硬件设计助手</h1>
+<p>用一句话找到电机驱动，在板上标出插头要留的空间，再回到嘉立创核对改动。</p>
+</div>
+<div class="tabs">
+<div class="modes" aria-label="选择演示视频" role="group">
+<a href="#preview" aria-current="true">快速预览 <small>01:10</small></a>
+<a href="#full">完整演示 <small>06:55</small></a>
+<a href="#eda">写回效果 <small>00:57</small></a>
+</div>
+<a class="download desktop" href="https://github.com/songjixi1/Chenxi-PCB-Agent/releases/download/v0.4.15/xingluoyin-0.4.15-preview.mp4">
+<svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M10 2v11m-5-5 5 5 5-5M2 13v4h16v-4"/></svg>下载当前视频</a>
+</div>
+<div class="cinema">
+<div class="screen">
+<video controls playsinline preload="metadata" poster="cover.jpg" src="preview.mp4" aria-label="星罗引快速预览">
+<track kind="subtitles" label="简体中文" srclang="zh-CN" src="preview.vtt">
+请下载视频后观看。
+</video>
+<div id="failure" role="alert" hidden>视频暂时无法播放<br><a class="backup" href="https://github.com/songjixi1/Chenxi-PCB-Agent/releases/download/v0.4.15/xingluoyin-0.4.15-preview.mp4">下载当前视频，在本地观看</a></div>
+</div>
+<div class="mobile phone"><span>画面已含中文字幕</span><a class="download" href="https://github.com/songjixi1/Chenxi-PCB-Agent/releases/download/v0.4.15/xingluoyin-0.4.15-preview.mp4">下载当前视频</a></div>
+<aside>
+<h2>完整演示章节<span>点击定位</span></h2>
+<div class="chapters">
+<a href="#t=0"><time datetime="PT0S">00:00</time>认识星罗引</a>
+<a href="#t=26"><time datetime="PT26S">00:26</time>对照原理图与 PCB</a>
+<a href="#t=75"><time datetime="PT75S">01:15</time>提取电机驱动，核对接线</a>
+<a href="#t=100"><time datetime="PT100S">01:40</time>识别整板，处理缺料</a>
+<a href="#t=153"><time datetime="PT153S">02:33</time>在新工程复用旧电路</a>
+<a href="#t=198"><time datetime="PT198S">03:18</time>翻面、拖动与三维查看</a>
+<a href="#t=227"><time datetime="PT227S">03:47</time>处理批注与锁定冲突</a>
+<a href="#t=256"><time datetime="PT256S">04:16</time>修改双路电源设计</a>
+<a href="#t=279"><time datetime="PT279S">04:39</time>重开嘉立创，核对写回结果</a>
+<a href="#t=299"><time datetime="PT299S">04:59</time>旋转三维模型，检查接口</a>
+<a href="#t=313"><time datetime="PT313S">05:13</time>四驱板为何保留原布局</a>
+<a href="#t=354"><time datetime="PT354S">05:54</time>安装准备与第一次对话</a>
+<a href="#t=399"><time datetime="PT399S">06:39</time>致谢</a>
+</div>
+</aside>
+</div>
+<div class="info"><p><span class="desktop">画面已含中文字幕，可在播放器中另选简体中文字幕。 </span><span id="status" aria-live="polite">当前为快速预览。</span></p>
+<a id="captions" href="preview.vtt" download>下载字幕文件</a></div>
+<section class="start" aria-label="开始使用">
+<div><h2>先看示例</h2><p>完整解压 Windows 试用包，双击“先看效果.html”，即可查看随包示例。在工作台里拖动器件或添加批注，只会修改草稿。</p>
+<a href="https://github.com/songjixi1/Chenxi-PCB-Agent/releases/tag/v0.4.15">查看 v0.4.15 发行说明 ↗</a></div>
+<div><h2>在自己的工程里试用</h2><p>按指南完成安装，告诉 Codex 工程路径和主板名，再试着说“帮我找出左路电机驱动，先别改板”。需要写回时，请说明要改哪里、哪些器件必须保持原位。</p>
+<a href="https://github.com/songjixi1/Chenxi-PCB-Agent/blob/main/docs/quickstart.md">阅读安装与使用指南 ↗</a></div>
+</section>
+<details><summary>演示素材与验证范围</summary>
+<p>视频结合嘉立创实机录屏、工作台操作、不同阶段的归档案例和隔离草稿回放。对话有节选和重排。左路驱动提取、复位电路入库和 40 件布局复核来自不同案例。双路电源板画面在写回后重新打开工程补录。</p>
+<p>四驱板试布中，全部试通的方案仍有 19 项丝印问题待核，部分关键线路和回流变差，因此保留原草稿。试布没有向原板写入铜线，也未完成原生布线规则检查。数据仅对应片中样本，电源输出仍需硬件实测。</p>
+<a href="https://github.com/songjixi1/Chenxi-PCB-Agent/blob/main/docs/evidence.md">查阅验证记录 ↗</a>
+</details>
+</main>
+<footer class="wrap"><span>星罗引 · 嘉立创 EDA 智能硬件设计助手</span><a href="https://github.com/songjixi1/Chenxi-PCB-Agent">项目源码 ↗</a></footer>
+<script>
+const video=document.querySelector('video');
+const track=video.querySelector('track');
+const failure=document.getElementById('failure');
+const modes=[...document.querySelectorAll('.modes a')];
+const chapters=[...document.querySelectorAll('.chapters a')];
+const names={preview:'快速预览',full:'完整演示',eda:'写回效果'};
+const release='https://github.com/songjixi1/Chenxi-PCB-Agent/releases/download/v0.4.15/xingluoyin-0.4.15-';
+let selected='preview',pending=null;
+
+function markChapter(){
+  const second=pending??video.currentTime;
+  const current=selected==='full' ? chapters.filter(a=>Number(a.hash.slice(3))<=second).pop() : null;
+  chapters.forEach(a=>{
+    if(a===current)a.setAttribute('aria-current','time');
+    else a.removeAttribute('aria-current');
+  });
+}
+function position(){
+  if(pending===null||video.readyState<1)return;
+  const second=Math.min(pending,Math.max(0,video.duration-0.1));
+  pending=null;
+  if(second!==video.currentTime)video.currentTime=second;
+  markChapter();
+}
+function choose(){
+  const hash=location.hash.slice(1);
+  const match=/^t=(\d+)$/.exec(hash);
+  const key=match?'full':Object.hasOwn(names,hash)?hash:'preview';
+  const seek=match?Math.min(414,Number(match[1])):0;
+  video.pause();
+  pending=seek;
+  if(key!==selected||video.error){
+    selected=key;
+    failure.hidden=true;
+    const subtitles=track.track.mode;
+    video.src=key+'.mp4';
+    track.src=key+'.vtt';
+    video.load();
+    track.track.mode=subtitles;
+  }
+  if(seek)video.removeAttribute('poster');
+  else video.poster='cover.jpg';
+  video.setAttribute('aria-label','星罗引'+names[key]);
+  document.querySelectorAll('.download,.backup').forEach(a=>a.href=release+key+'.mp4');
+  document.getElementById('captions').href=key+'.vtt';
+  modes.forEach(a=>{
+    if(a.hash==='#'+key)a.setAttribute('aria-current','true');
+    else a.removeAttribute('aria-current');
+  });
+  const time=String(Math.floor(seek/60)).padStart(2,'0')+':'+String(seek%60).padStart(2,'0');
+  document.getElementById('status').textContent='当前为'+names[key]+(match?'，已选择 '+time+'，请按播放键观看。':'。');
+  position();
+  markChapter();
+}
+video.addEventListener('loadedmetadata',position);
+video.addEventListener('timeupdate',markChapter);
+video.addEventListener('error',()=>{if(video.error)failure.hidden=false});
+if(video.error)failure.hidden=false;
+window.addEventListener('hashchange',choose);
+document.querySelectorAll('a[href^="#"]').forEach(a=>a.addEventListener('click',event=>{
+  if(event.ctrlKey||event.metaKey||event.shiftKey||event.altKey)return;
+  if(location.hash===a.hash){event.preventDefault();choose()}
+  if(a.closest('aside')||a.classList.contains('brand'))document.querySelector('.tabs').scrollIntoView({block:'start'});
+}));
+choose();
+</script>
+</body>
+</html>
