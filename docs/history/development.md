@@ -2,7 +2,7 @@
 
 [项目首页](../../README.md) · [逐条提交索引](commits.csv) · [版本变化](../../CHANGELOG.md) · [实测与局限](../evidence.md)
 
-最早可查的提交在 2026 年 12 月 12 日，记录了电路离线分析和写入前检查。12 月 23 日，项目以“晨曦 PCB Agent”发布早期布局版。12 月 27 日，星罗引 0.4.15 公开了工作台、历史电路复用、试布反馈和四个可运行案例。
+2026 年 12 月 12 日收到立项通过通知后，当晚创建了[项目仓库](https://github.com/songjixi1/Chenxi-PCB-Agent)。首条提交记录了电路离线分析和写入前检查。12 月 23 日，项目以“晨曦 PCB Agent”发布早期布局版。12 月 27 日，星罗引 0.4.15 公开了工作台、历史电路复用、试布反馈和四个可运行案例。
 
 **先看两次公开发布。** [早期布局版](https://github.com/songjixi1/Chenxi-PCB-Agent/releases/tag/v0.1.0-alpha.1)留下了四驱板的两种布局。[0.4.15](https://github.com/songjixi1/Chenxi-PCB-Agent/releases/tag/v0.4.15)增加了从原理图选电路、在 PCB 上改草稿和回到嘉立创核对的操作。可以[比较两版源码](https://github.com/songjixi1/Chenxi-PCB-Agent/compare/v0.1.0-alpha.1...v0.4.15)，也可以直接查看[四驱板实测](../four-wheel.md)和[随包四例](../../examples/README.md)。
 

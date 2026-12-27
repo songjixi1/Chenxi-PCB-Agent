@@ -101,6 +101,8 @@ $eda-hardware-agent
 
 作者为 [songjixi1](https://github.com/songjixi1)。程序代码和 Skill 按 [GNU GPLv3 单一版本](LICENSE) 发布。分发受协议约束的改版时，请按 GPLv3 向接收者提供对应源码。晨曦形象、音色、视频与硬件样本单独说明，详见[授权范围](NOTICE.md)。
 
-**#嘉立创EDA AI生态热身赛** · Agent 赛道 · [目标验收表](docs/evidence.md)
+**#嘉立创EDA AI生态热身赛** · AI Agent 赛道 · [目标验收表](docs/evidence.md)
+
+星罗引的参赛立项名称为“晨曦·原理图驱动的 PCB 智能模块化设计 Agent”。
 
 仓库沿用 `Chenxi-PCB-Agent` 地址，项目名为星罗引，工作台与演示解说沿用晨曦。

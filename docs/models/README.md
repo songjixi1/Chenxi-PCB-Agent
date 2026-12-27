@@ -14,7 +14,7 @@
 | DeepSeek · 同一接口，关闭推理 | 2/4，C、D 通过 | [配置](flash-01/run.json) · [命令及输出](flash-01/calls.json) | [答卷](flash-01/answer.json) · [判分](flash-01/checked.json) |
 | OpenAI · 首轮只读环境 | 1/4，D 通过 | [配置](openai-01/run.json) · [命令及输出](openai-01/calls.json) | [答卷](openai-01/answer.json) · [判分](openai-01/checked.json) |
 
-上表按厂商去重。前两家记录的是客户端请求或选中的模型 ID，未取得服务端构建号。DeepSeek 返回 `deepseek-flash`，[官方模型说明](https://api-docs.deepseek.com/zh-cn/quick_start/pricing)当日将该别名对应到 DeepSeek-V4.1-Flash-1214。别名可能更新。判分程序检查版本、输入、工具结果与答卷，无法鉴定提供服务的厂商。
+上表列出五轮有答卷的测试。厂商数按通过全部四题的记录去重，合计三家。前两家记录的是客户端请求或选中的模型 ID，未取得服务端构建号。DeepSeek 返回 `deepseek-flash`，[官方模型说明](https://api-docs.deepseek.com/zh-cn/quick_start/pricing)当日将该别名对应到 DeepSeek-V4.1-Flash-1214。别名可能更新。判分程序检查版本、输入、工具结果与答卷，无法鉴定提供服务的厂商。
 
 ### 哪些地方出过错
 
