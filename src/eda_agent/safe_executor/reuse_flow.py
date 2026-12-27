@@ -1,0 +1,296 @@
+"""把已确认的历史图页、实板位姿与后续安装版动作接起来。"""
+
+from __future__ import annotations
+
+import math
+import re
+from pathlib import Path
+from typing import Any
+
+from .local_design import record
+from .local_skill import Row, get
+
+
+def proven_aliases(circuit: Any, partitions: dict[Any, Any], board: Row) -> dict[str, str]:
+    """只接受短接符号所在连通分量，且该分量全部引脚与 PCB 唯一网严格相同。"""
+    ties = {circuit.root(key) for key in circuit.short_nodes}
+    endpoints: dict[str, set[tuple[str, str]]] = {}
+    for part in board["components"]:
+        for pin, net in part["pin_nets"].items():
+            if net:
+                endpoints.setdefault(net.upper(), set()).add((part["des"], pin))
+    aliases: dict[str, str] = {}
+    for pin, (group, _, names) in partitions.items():
+        if len(names) < 2 or circuit.root(pin) not in ties:
+            continue
+        matches = [n for n in names if endpoints.get(n) == group]
+        if len(matches) != 1 or any(n in endpoints and n not in matches for n in names):
+            raise ValueError(f"短接两侧的图板端点不相等，禁止合并：{names}")
+        for n in names:
+            if n != matches[0]:
+                aliases[n] = matches[0]
+    return aliases
+
+
+def register_extraction(home: Path, result: Row, data: Row) -> None:
+    if not result.get("ok") or not result.get("layout_evidence") or not data.get("save_card"):
+        return
+    from .module_catalog import save_card
+
+    try:
+        card = save_card(home, result, data)
+        if not card:
+            raise ValueError("缺少可收录的来源或图板证据")
+        result["card"] = {k: card[k] for k in ("id", "revision", "title", "status")}
+    except (ValueError, OSError) as exc:
+        result["card_error"] = f"派生成功，保存模块失败：{exc}"
+
+
+def search_cards(home: Path, data: Row) -> Row | None:
+    """明确指定卡片时只匹配本库，不允许同名替换。"""
+    key = str(data.get("card_id", data.get("query")) or "").strip()
+    if "card_id" in data and not re.fullmatch("card-[a-z0-9-]+", key):
+        return dict(status="NO_MATCH", candidates=[], reason="卡片编号无效，请检查当前绑定库")
+    if (
+        data.get("source")
+        or data.get("archive")
+        or data.get("source_project")
+        or not re.fullmatch("card-[a-z0-9-]+", key)
+    ):
+        return None
+    from .module_catalog import list_cards
+
+    choices = [card for card in list_cards(home) if card["id"] == key]
+    if len(choices) != 1:
+        return dict(status="NO_MATCH", candidates=[], reason="当前绑定库中没有唯一对应卡片")
+    c = choices[0]
+    return dict(status="FOUND", source_priority="CATALOG", candidates=[card_candidate(c)])
+
+
+def card_candidate(card: Row) -> Row:
+    candidate: Row = {
+        k: card[k]
+        for k in (
+            "id",
+            "title",
+            "description",
+            "members",
+            "mpns",
+            "ports",
+            "source_name",
+            "source_type",
+            "source_project",
+            "page",
+            "library_id",
+            "revision",
+            "module_id",
+            "source_sha256",
+            "anchor",
+            "missing_materials",
+            "material_proposals",
+        )
+        if k in card
+    }
+    candidate.update(candidate_id=card["id"], suitability="REFERENCE_ONLY")
+    if candidate["source_type"] == "STANDALONE":
+        candidate["source_type"] = "STANDALONE_MASTER"
+    return candidate
+
+
+def from_reuse(home: Path, key: str) -> Row:
+    folder = record(home, key)
+    if get(folder / "request.json").get("action") != "reuse":
+        raise ValueError("reuse_run 必须指向历史模块派生结果")
+    result: Row = get(folder / "result.json")
+    if not result.get("ok") or not result.get("synthesize_blueprint"):
+        raise ValueError("复用蓝图未通过，先补全器件、端口和未决证据")
+    return result
+
+
+def _keys(data: Row) -> list[str]:
+    if "reuse_run" in data and "reuse_runs" in data:
+        raise ValueError("只传 reuse_run 或 reuse_runs 之一")
+    runs = data.get("reuse_runs", [data.get("reuse_run")])
+    if not isinstance(runs, list) or not runs or not all(isinstance(r, str) and r for r in runs):
+        raise ValueError("请指定已校验的历史模块派生记录")
+    if len(set(runs)) != len(runs):
+        raise ValueError("派生记录重复")
+    return runs
+
+
+def compose(home: Path, data: Row) -> Row:
+    """复用逐脚已校验蓝图，合并多组时禁止隐式混合私有网络。"""
+    if data.get("blueprint"):
+        raise ValueError("手填蓝图与复用记录请分开提交")
+    plans: list[Row] = [from_reuse(home, k)["synthesize_blueprint"] for k in _keys(data)]
+    if len(plans) == 1:
+        return plans[0]
+    refs: set[str] = set()
+    nets: set[str] = set()
+    private: set[str] = set()
+    for plan in plans:
+        ids = {c["designator"] for c in plan["components"]}
+        if refs & ids:
+            raise ValueError(f"派生位号重复，请调整前缀：{sorted(refs & ids)}")
+        refs.update(ids)
+        here = {n.upper() for c in plan["components"] for n in c["pins"].values()}
+        own = {n.upper() for n in plan.get("private_nets", [])}
+        if (nets & own) or (private & here):
+            raise ValueError("不同模块存在同名私网，请先规划端口映射")
+        private.update(own)
+        nets.update(here)
+    return dict(
+        name=" + ".join(plan["name"] for plan in plans),
+        components=[c for plan in plans for c in plan["components"]],
+        preserved_wires=[w for plan in plans for w in plan.get("preserved_wires", [])],
+        **{
+            k: sorted({n for plan in plans for n in plan.get(k, [])})
+            for k in ("external_ports", "allowed_host_nets", "private_nets")
+        },
+    )
+
+
+def merge_poses(home: Path, data: Row, components: dict[str, Row]) -> tuple[Row, list[Row]]:
+    """在实板物料和逐脚连接核对通过后才能导入相对布局。"""
+    from eda_agent.historical_assets.project_parser import parse_layout_board
+    from eda_agent.pcb_organizer.generic_board import layout_geometry
+
+    from .reuse_compare import footprint_review
+
+    poses = dict(data.get("poses") or {})
+    proofs: list[Row] = []
+    actual_names: dict[str, set[str]] = {}
+    for component in components.values():
+        for name in (component.get("pin_nets") or {}).values():
+            if name:
+                actual_names.setdefault(name.casefold(), set()).add(name)
+    expected_names: dict[str, str] = {}
+    sources: dict[tuple[Path, str], Row] = {}
+    for key in _keys(data):
+        reuse = from_reuse(home, key)
+        layout = reuse["layout_evidence"]
+        if layout["status"] != "READY":
+            raise ValueError(
+                f"{key} 布局不完整，请同时指定 PCB 锚点并核对：{layout.get('missing')}"
+            )
+        items = {c["designator"]: c for c in reuse["synthesize_blueprint"]["components"]}
+        path = Path(reuse["source_library"])
+        original: Row = {}
+        source_key = (path, layout["source_pcb"])
+        if reuse.get("source_sha256") and not path.is_file():
+            raise ValueError("历史来源不可访问，请重新检查来源路径")
+        if source_key in sources:
+            original = sources[source_key]
+        elif path.suffix.lower() == ".epro2" and path.is_file():
+            original = parse_layout_board(path)
+        elif path.suffix.lower() == ".eprj3" and path.is_file():
+            from .historical_source import folder_snapshot
+            from .local_library import _page_source
+
+            _, _, original = _page_source(
+                folder_snapshot(path),
+                reuse["source_page_uuid"],
+                get(path)["profile"]["pcbs"],
+                path,
+            )
+            if original:
+                original = layout_geometry(original)
+        if original and original.get("pcb_doc_uuid") != layout["source_pcb"]:
+            raise ValueError("来源 PCB 已变化，请重新检索")
+        if reuse.get("source_sha256") and reuse["source_sha256"] != original.get("archive_sha256"):
+            raise ValueError("来源内容已变化，请重新检索并核对布局")
+        sources[source_key] = original
+        for ch in layout["channels"]:
+            normalizations: list[Row] = []
+            target = ch["target_poses"]
+            if not target or set(ch["source_to_target"].values()) != set(target):
+                raise ValueError("来源和目标器件无法一一对应")
+            for des, planned in target.items():
+                if des in poses:
+                    raise ValueError(f"重复指定了 {des} 的位姿，请调整整组锚点")
+                part = components.get(des)
+                if not part:
+                    raise ValueError(f"当前 PCB 缺少 {des}，请先完成接网并同步")
+                spec = items[des]
+                codes = (part.get("part_identity") or {}).get("Supplier Part", [])
+                if spec.get("supplier_part") and codes:
+                    equal = set(codes) == {spec["supplier_part"]}
+                else:
+                    equal = bool(spec.get("mpn")) and spec["mpn"] == part.get("mpn")
+                if not equal or part.get("fp_reference_conflict"):
+                    raise ValueError(f"{des} 目标物料不符或证据不足，请重新核对")
+                actual = {str(k): n for k, n in part["pin_nets"].items() if n}
+                expected = {str(k): n for k, n in spec["pins"].items() if n}
+                if actual.keys() != expected.keys() or not actual:
+                    raise ValueError(f"{des} 引脚网络与派生目标不符，请核对端口映射")
+                for pin, name in expected.items():
+                    norm = name.casefold()
+                    if (
+                        actual[pin].casefold() != norm
+                        or len(actual_names[norm]) != 1
+                        or expected_names.setdefault(norm, name) != name
+                    ):
+                        raise ValueError(f"{des}.{pin} 引脚网络不符或大小写有歧义，请核对端口映射")
+                    if actual[pin] != name:
+                        normalizations.append(
+                            dict(
+                                designator=des,
+                                pin=pin,
+                                expected_net=name,
+                                actual_pcb_net=actual[pin],
+                                scope="pcb",
+                            )
+                        )
+                if int(part["layer"]) != planned[3]:
+                    raise ValueError(f"{des} 目标板面不同，不自动翻面")
+                poses[des] = planned
+            review = footprint_review(original, components, ch["source_to_target"])
+            if review["blockers"]:
+                raise ValueError("不能直接继承布局，请核对封装：" + "、".join(review["blockers"]))
+            proofs.append(
+                dict(
+                    run=key,
+                    name=(reuse.get("card") or {}).get("title") or ch["prefix"],
+                    source=path.name,
+                    source_board=original,
+                    source_to_target=ch["source_to_target"],
+                    source_poses=ch["source_poses"],
+                    target_poses=target,
+                    case_normalizations=normalizations,
+                    footprint_review=review,
+                    passed=False,
+                )
+            )
+    return poses, proofs
+
+
+def verify_modules(run: Path, board: Row, proofs: list[Row], verified_ok: bool) -> Row:
+    from .reuse_compare import footprint_review, write_comparison
+
+    components = {row["des"]: row for row in board["components"]}
+    for group in proofs:
+        passed = verified_ok
+        for ref, (x, y, a, side) in group["target_poses"].items():
+            part = components.get(ref)
+            if (
+                part is None
+                or math.hypot(part["x"] - x, part["y"] - y) > 2
+                or abs((part["ang"] - a + 180) % 360 - 180) > 0.5
+                or part["layer"] != side
+            ):
+                passed = False
+        review = footprint_review(
+            group.get("source_board") or {}, components, group["source_to_target"]
+        )
+        group["footprint_review"] = review
+        group["pose_passed"] = passed
+        group["passed"] = passed and not review["blockers"]
+    result: Row = dict(
+        passed=all(row["passed"] for row in proofs),
+        modules=[{k: v for k, v in row.items() if k != "source_board"} for row in proofs],
+    )
+    try:
+        result["comparison"] = str(write_comparison(run, board, proofs))
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        result["render_error"] = str(exc)
+    return result

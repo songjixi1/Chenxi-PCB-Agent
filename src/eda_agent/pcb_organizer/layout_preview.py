@@ -2,7 +2,7 @@
 
 零外部依赖、纯确定性计算：
 - `evaluate_layout_quality`：为纯文本与多模态模型提供结构化空间与视觉美学诊断（绝不含时间戳或随机路径，确保计划哈希可重算）。
-- `render_layout_preview_svg`：毫秒级输出含真实板框、正反面器件、穿透通孔焊盘与关键信号飞线的矢量预览图。
+- `render_layout_preview_svg`：毫秒级输出含真实板框、正反面器件、穿透通孔焊盘与位号的矢量预览图。
 - `LayoutIterationTracker`：默认最多 3 轮迭代，自动保留历史最优方案，防止越改越差与无限消耗 Token。
 """
 
@@ -412,18 +412,22 @@ def render_layout_preview_svg(board: Row, poses: Mapping[str, Pose], out_svg: Pa
     outline = board["outline"]
     min_x, min_y = float(outline["min_x"]), float(outline["min_y"])
     max_x, max_y = float(outline["max_x"]), float(outline["max_y"])
-    span_x = max(max_x - min_x, 100.0)
-    span_y = max(max_y - min_y, 100.0)
+    # 板尺寸只取板框。首次同步常在板外散放，画布需覆盖所有目标封装。
+    parts = {p["des"]: p for p in board["components"]}
+    boxes = [component_box(parts[d], pose) for d, pose in poses.items() if d in parts]
+    left, top = min([min_x] + [b[0] for b in boxes]), max([max_y] + [b[3] for b in boxes])
+    span_x = max(max([max_x] + [b[2] for b in boxes]) - left, 100.0)
+    span_y = max(top - min([min_y] + [b[1] for b in boxes]), 100.0)
     w_px = 1200.0
     pad = 40.0
     scale = (w_px - 2 * pad) / span_x
     h_px = max(360.0, span_y * scale + 2 * pad + 32.0)
 
     def sx(wx: float) -> float:
-        return round(pad + (wx - min_x) * scale, 2)
+        return round(pad + (wx - left) * scale, 2)
 
     def sy(wy: float) -> float:
-        return round(pad + 24.0 + (max_y - wy) * scale, 2)
+        return round(pad + 24.0 + (top - wy) * scale, 2)
 
     poly = outline.get("polygon_mil") or [
         [min_x, min_y],
@@ -433,12 +437,11 @@ def render_layout_preview_svg(board: Row, poses: Mapping[str, Pose], out_svg: Pa
     ]
     poly_str = " ".join(f"{sx(float(x))},{sy(float(y))}" for x, y in poly)
 
-    parts = {p["des"]: p for p in board["components"]}
     lines = [
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{int(w_px)}" height="{int(h_px)}" '
         f'viewBox="0 0 {int(w_px)} {int(h_px)}" style="background:#0f172a;font-family:Consolas,sans-serif">',
         f'<text x="{int(pad)}" y="22" fill="#e2e8f0" font-size="14" font-weight="bold">'
-        f"PCB 预览 ({len(poses)} 件 · {round(span_x / MIL_MM, 1)}x{round(span_y / MIL_MM, 1)} mm | 红=Top 蓝=Bottom 黄圈=通孔)</text>",
+        f"PCB 预览 ({len(poses)} 件 · {(max_x - min_x) / MIL_MM:.1f} × {(max_y - min_y) / MIL_MM:.1f} mm | 红=Top 蓝=Bottom 黄圈=通孔)</text>",
         f'<polygon points="{poly_str}" fill="#0d3b2e" stroke="#facc15" stroke-width="2"/>',
     ]
 
@@ -483,7 +486,8 @@ def render_layout_preview_svg(board: Row, poses: Mapping[str, Pose], out_svg: Pa
                             f'<circle cx="{pcx}" cy="{pcy}" r="{round(hd / 2, 2)}" fill="#0f172a"/>'
                         )
             lines.append(
-                f'<text x="{sx(cx)}" y="{sy(cy) + 3}" fill="#f8fafc" font-size="9" '
+                f'<text x="{sx(cx)}" y="{sy(cy) + 3}" fill="#f8fafc" font-size="11" '
+                f'stroke="#0f172a" stroke-width="3" paint-order="stroke" '
                 f'text-anchor="middle">{html.escape(des)}</text>'
             )
 

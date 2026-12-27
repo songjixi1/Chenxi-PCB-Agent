@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from copy import deepcopy
 from dataclasses import asdict, astuple, dataclass
 from hashlib import sha256
@@ -222,9 +222,60 @@ class LocalBatchBackend:
         self._definitions = 0
         self._saved = False
         self._baseline: dict[str, Any] = {}
+        self._lease: (
+            tuple[
+                LocalCopyRef,
+                cbb_local._LocalReceiver,
+                tuple[str, int],
+                Path,
+                ExitStack,
+            ]
+            | None
+        ) = None
 
     def ensure_closed(self, index: Path) -> None:
-        cbb_local._exclusive(self._client, index.parent)
+        own = ""
+        if self._lease and self._local and self._lease[0] == self._ref:
+            own = self._lease[2][0]
+        cbb_local._exclusive(self._client, index.parent, own)
+
+    def lease(self, ref: LocalCopyRef) -> None:
+        """同一操作阶段复用一个受控会话，避免每个查询和写入重开客户端窗口。"""
+        if self._lease and self._lease[0] == ref:
+            return
+        self.release()
+        local = self._local
+        if not local or self._ref != ref or local.index != Path(ref.local_project_path):
+            raise ValueError("独立副本未登记或会话间发生变化")
+        if local.files != local.check():
+            raise ValueError("独立副本未登记或会话间发生变化")
+        stack = ExitStack()
+        try:
+            tmp = Path(stack.enter_context(TemporaryDirectory(dir=_scratch(self._root))))
+            session = stack.enter_context(online_project._own_project(self._client, local.index))
+        except BaseException:
+            stack.close()
+            raise
+        self._lease = (ref, local, session, tmp, stack)
+
+    def release(self) -> None:
+        lease, self._lease = self._lease, None
+        if lease:
+            lease[4].close()
+            if self._local:
+                self._local.files = self._local.check()
+
+    @property
+    def session(self) -> tuple[str, int]:
+        if not self._lease:
+            raise ValueError("尚未租用受控会话")
+        return self._lease[2]
+
+    def __del__(self) -> None:
+        try:
+            self.release()
+        except Exception:
+            pass
 
     def local_environment(self) -> dict[str, Any]:
         return cbb_local.environment(self._client, self._root, copy=True, batch=True)
@@ -295,18 +346,20 @@ class LocalBatchBackend:
     def _session(
         self, ref: LocalCopyRef
     ) -> Iterator[tuple[cbb_local._LocalReceiver, tuple[str, int], Path]]:
-        local = self._local
-        if not local or self._ref != ref or local.files != local.check():
+        if self._lease and self._lease[0] == ref:
+            local, session, tmp, _ = self._lease[1], self._lease[2], self._lease[3], self._lease[4]
+            yield local, session, tmp
+            return
+        registered = self._local
+        if not registered or self._ref != ref or registered.files != registered.check():
             raise ValueError("独立副本未登记或会话间发生变化")
         with (
             TemporaryDirectory(dir=_scratch(self._root)) as td,
-            online_project._own_project(self._client, local.index) as session,
+            online_project._own_project(self._client, registered.index) as session,
         ):
-            if session[0] in self._sessions:
-                raise ValueError("禁止复用旧会话")
             self._sessions.add(session[0])
-            yield local, session, Path(td)
-        local.files = local.check()
+            yield registered, session, Path(td)
+        registered.files = registered.check()
 
     def _scope(self, ref: LocalCopyRef) -> dict[str, object]:
         return dict(batch._scope(ref), definitionCount=self._definitions)

@@ -1,0 +1,113 @@
+/* 复试摘要与同版布线器比较并列，表内差值统一按候选减原布局。 */
+.route-diagnostics {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  gap: .42em;
+  color: #1e426c;
+  overflow-wrap: anywhere;
+}
+.route-diagnostics .rc-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .35em .8em;
+  flex-wrap: wrap;
+}
+.route-diagnostics a {
+  font-size: .94em;
+  text-decoration: underline;
+  text-underline-offset: .2em;
+  color: #1558c7;
+}
+.route-diagnostics a:hover { color: #0a3a89; }
+.route-diagnostics .rc-outcome { font-size: 1.15em; color: #163c6b; }
+.route-diagnostics .rc-context { color: #526887; font-size: .91em; }
+.route-diagnostics .rc-context:empty { display: none; }
+.route-diagnostics .rc-brief {
+  display: grid;
+  align-items: center;
+  grid-template-columns: minmax(0,1fr) auto 6em;
+  gap: .08em .65em;
+  padding: .48em .7em;
+  border: 1px solid #dbe8f7;
+  border-radius: .65em;
+  background: #fff;
+}
+.route-diagnostics .rc-brief :is(b, div) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.route-diagnostics .rc-brief div {
+  grid-column: 1/-1;
+  color: #465f7c;
+  font-size: .91em;
+}
+.route-diagnostics .rc-brief .rc-badge { justify-self: end; }
+.route-diagnostics #routeEvidence > summary { font-size: .94em; }
+.route-diagnostics .rc-case {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: .42em;
+  margin: .5em 0;
+  padding: .8em;
+  border: 1px solid #d6e4f5;
+  border-radius: .8em;
+  background: linear-gradient(155deg, #eef6ff, #fff 45%);
+}
+.route-diagnostics .rc-badge {
+  padding: .18em .7em;
+  background: #fff0d8;
+  color: #8a4706;
+  font-size: .86em;
+  font-weight: 600;
+  border-radius: 1em;
+}
+.route-diagnostics .rc-eligible { background: #e0f8ef; color: #08734d; }
+.route-diagnostics .rc-reason { color: #355579; font-size: .92em; }
+.route-diagnostics table {
+  width: 100%;
+  table-layout: fixed;
+  text-align: right;
+  border-collapse: collapse;
+  font-size: .92em;
+  font-variant-numeric: tabular-nums;
+}
+.route-diagnostics :is(td, th) {
+  padding: .34em .4em;
+  border-bottom: 1px solid #e5edf7;
+}
+.route-diagnostics th:first-child { text-align: left; width: 32%; }
+.route-diagnostics :is(thead, .rc-sub) { color: #315783; background: #edf5ff; }
+.route-diagnostics th { font-weight: 550; }
+.route-diagnostics tbody td:nth-child(3) { font-weight: 600; }
+.route-diagnostics .rc-signals {
+  display: grid;
+  grid-template-columns: 5.7em minmax(0, 1fr);
+  gap: .6em;
+  font-size: .9em;
+}
+.route-diagnostics .rc-gain { color: #08734d; }
+.route-diagnostics .rc-loss { color: #b2461e; }
+.route-diagnostics .rc-mixed { color: #80549a; }
+.route-diagnostics .rc-changes {
+  border-top: 1px solid var(--line);
+  padding-top: .5em;
+  font-size: .9em;
+}
+.route-diagnostics summary { color: #1959b4; font-weight: 550; }
+.route-diagnostics .rc-signals summary { font-weight: 500; }
+.route-diagnostics .rc-changes li b { white-space: nowrap; }
+.route-diagnostics .rc-changes li b:first-child { white-space: normal; }
+.route-diagnostics ul { margin: .45em 0; list-style: none; padding: 0; }
+.route-diagnostics li { margin: .35em 0; }
+.route-diagnostics .rc-note { color: var(--amber); margin-top: .3em; }
+@media (max-width: 540px) {
+  .route-diagnostics .rc-brief { font-size: .93em; gap: .2em .4em; grid-template-columns: minmax(0,1fr) auto auto; }
+  .route-diagnostics .rc-brief div { white-space: normal; }
+  .route-diagnostics .rc-case { padding: .55em; }
+  .route-diagnostics :is(td, th) { padding: .38em .13em; }
+  .route-diagnostics table { font-size: .88em; }
+}
+

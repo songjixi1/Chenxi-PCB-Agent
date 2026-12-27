@@ -1,0 +1,124 @@
+/* 电源域与地回流的图例、定位和只读试布结果。 */
+#powerPanel {
+  grid-template-columns:minmax(0,1fr);
+  gap:.45em;
+  color:#264669;
+}
+#powerPanel p, #powerPanel .pw-trace {
+  color:#486381;
+  font-size:.92em;
+  line-height:1.5;
+}
+#powerPanel .pw-risk {color:#95500a;}
+#powerPanel .pw-trace {
+  padding:.45em .65em;
+  background:#234774;
+  border-radius:.6em;
+  color:#fff;
+}
+#powerPanel select {
+  min-width:0;
+  width:100%;
+  max-width:none;
+  height:2.4em;
+  padding:0 .48em;
+  color:#1d4675;
+  font-weight:550;
+  border:1px solid #bdd3ed;
+  border-radius:.55em;
+  background:#fbfdff;
+  text-overflow:ellipsis;
+}
+#powerPanel .pw-line {
+  display:grid;
+  grid-template-columns:minmax(0,1fr) auto;
+  gap:.4em;
+}
+#powerLocate, #powerGap {
+  background:#e9f2ff;
+  color:#1357af;
+  padding:0 .6em;
+}
+#powerGap {
+  background:#fff;
+  border:1px solid #cadcf5;
+  min-height:2.15em;
+  font-size:.88em;
+}
+#powerPanel :is(#powerGap,#powerLocate):hover:enabled {
+  color:#0a4093;
+  background:#daebff;
+}
+#powerPanel .pw-chips {
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  gap:.33em;
+}
+#powerPanel .pw-chips button {
+  border:1px solid #dbe8f8;
+  border-radius:1em;
+  font-size:.91em;
+  color:#274764;
+  padding:.15em .62em;
+  min-height:1.9em;
+  max-width:100%;
+  overflow-wrap:anywhere;
+  background:#f6faff;
+}
+#powerPanel .pw-chips button:is(:hover,[aria-pressed="true"]) {
+  border-color:#4486ef;
+  color:#1357af;
+  background:#e5f0ff;
+}
+#powerPanel i {
+  display:inline-block;
+  vertical-align:middle;
+  border-radius:50%;
+  width:.75em;
+  height:.75em;
+  margin-right:.4em;
+  background:var(--pw-accent);
+  box-shadow:inset 0 0 0 1px #23477442;
+}
+#powerPanel details .pw-chips {margin:.35em 0;}
+#powerPanel summary {font-weight:550;color:#1d5aaa;font-size:.92em;}
+#powerPanel summary::marker {color:#6b91c4;}
+#powerPanel details[open] summary {margin-bottom:.3em;}
+#powerPanel details p + p {margin-top:.35em;}
+#powerPanel .pw-trial {
+  display:grid;
+  grid-template-columns:minmax(0,1fr);
+  gap:.3em;
+  border-radius:.68em;
+  padding:.56em .7em;
+  background:linear-gradient(114deg,#eff7ff,#f5f9ff);
+}
+#powerPanel .pw-heading,
+#powerPanel .pw-gap,
+#powerPanel .pw-extra {
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:.28em .55em;
+}
+#powerPanel .pw-heading,
+#powerPanel .pw-extra {flex-wrap:wrap;}
+#powerPanel .pw-heading span {font-size:.88em;}
+#powerPanel .pw-gap p {min-width:0;font-weight:550;}
+#powerPanel .pw-gap button {flex-shrink:0;}
+#powerPanel .pw-extra details[open] {flex:1 0 100%;}
+#powerPanel .pw-extra summary {font-size:.87em;}
+#powerPanel .pw-alerts {
+  display:grid;
+  gap:.15em;
+  border-left:3px solid #efaf4d;
+  padding:.4em .65em;
+  background:#fff7e9;
+  border-radius:.2em .55em .55em .2em;
+}
+#powerPanel .pw-alerts p {font-size:.88em;}
+#powerPanel > details + details {border-top:1px solid #e2ebf6;padding-top:.32em;}
+#powerPanel b {font-size:.92em;}
+#powerPanel h2 {display:flex;justify-content:space-between;align-items:center;gap:8px}
+#powerPanel #toggleMap {font-size:12px;padding:3px 8px;white-space:nowrap;min-height:25px;height:auto}

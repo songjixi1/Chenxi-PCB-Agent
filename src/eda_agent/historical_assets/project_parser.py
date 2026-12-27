@@ -14,6 +14,7 @@ import hashlib
 import json
 import sqlite3
 from collections import defaultdict
+from collections.abc import Iterator
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -24,6 +25,7 @@ from eda_agent.safe_executor.historical_source import (
     MAX_ARCHIVE_BYTES,
     Document,
     SchematicSnapshot,
+    _archive_host,
     _eprj3_documents,
     _first_editor_version,
     _historical_snapshot,
@@ -999,6 +1001,32 @@ def layout_silk_points(
     from eda_agent.safe_executor.historical_source import read_footprint_silk_points
 
     return read_footprint_silk_points(path, footprints, baseline)
+
+
+def read_layout_primitives(
+    path: Path,
+) -> tuple[dict[str, Any], Iterator[tuple[str, dict[str, Any], bool]]]:
+    """返回同一快照的布局与原始图元流，第三项标明图元是否属于实际使用的封装。"""
+    snap = folder_snapshot(path) if path.suffix.lower() == ".eprj3" else _archive_host(path)
+    board = historical_board(snap, archive_sha256=snap.archive_sha256, project_name=path.stem)
+    board["outline_verified"] = verified_outline(snap, board)
+    host = next(d for d in snap.documents if d.uuid == board["pcb_doc_uuid"] and d.kind == "PCB")
+    footprints = {c["fp_uuid"] for c in board["components"]}
+    records = (
+        (
+            item.kind,
+            dict(item.data, _record_id=item.local_id)
+            if doc is host and item.kind in {"LAYER_PHYS", "POURED", "LAYER_FILL"}
+            else dict(item.data, _fp_id=doc.uuid, _record_id=item.local_id)
+            if doc is not host and item.kind in {"FILL", "PAD"}
+            else dict(item.data),
+            doc is not host,
+        )
+        for doc in snap.documents
+        if doc is host or (doc.kind == "FOOTPRINT" and doc.uuid in footprints)
+        for item in doc.records
+    )
+    return board, records
 
 
 def parse_layout_board(path: Path) -> dict[str, Any]:

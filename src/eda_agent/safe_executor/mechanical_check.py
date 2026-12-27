@@ -5,10 +5,12 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
+from eda_agent.eda_adapter import _live_scope
 from eda_agent.pcb_organizer._obj_mesh import OBJ_MAX_BYTES
 from eda_agent.pcb_organizer.mechanical_3d import MechanicalLimits, review_mechanical_3d
 
 from .historical_source import MAX_ARCHIVE_BYTES, read_layout_board
+from .project_view import validated_local_project
 
 
 def _apply_plan_poses(board: dict[str, Any], plan_path: Path) -> dict[str, Any]:
@@ -105,9 +107,7 @@ def check_3d(
             keepout_zones=keepout_zones,
         )
     )
-    if use_live_obj:
-        raise ValueError("请通过本地 Skill 的 mechanical 命令采集模型")
-    path = Path(source)
+    path = validated_local_project(Path(source)) if use_live_obj else Path(source)
     if path.suffix.lower() not in (".epro2", ".eprj3") or not path.is_file():
         raise ValueError("需要 .epro2 归档或完整本地 .eprj3 工程清单")
     if path.stat().st_size > MAX_ARCHIVE_BYTES:
@@ -118,7 +118,13 @@ def check_3d(
         board = _apply_plan_poses(board, Path(plan_file))
         poses_source = "PLAN_FILE"
     raw = None
-    if obj_zip is not None:
+    if use_live_obj:
+        if not board["outline_verified"] or not board["components"]:
+            raise ValueError("仅为已核实且有器件的主板采集 OBJ")
+        raw = _live_scope.capture_obj(validated_local_project(path), board["pcb_doc_uuid"])
+        if read_layout_board(path)["archive_sha256"] != board["archive_sha256"]:
+            raise ValueError("采集期间本地工程已变化，无法绑定 OBJ")
+    elif obj_zip is not None:
         with Path(obj_zip).open("rb") as stream:
             raw = stream.read(OBJ_MAX_BYTES + 1)
     report = review_mechanical_3d(board, obj_zip=raw, limits=limits)

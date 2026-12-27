@@ -134,7 +134,7 @@ def _rows(
     stage: str,
 ) -> list[Row]:
     approved = {m[key]: m for m in moves}
-    targets: list[Row] = []
+    targets = []
     kinds = {}
     for source in baseline:
         identity = source[key]

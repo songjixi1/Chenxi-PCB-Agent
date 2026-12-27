@@ -833,13 +833,7 @@ def _verify(
                     isinstance(props, Mapping) and props.get(key) == value,
                     "私有器件参数与批准值不符",
                 )
-                sources: list[Any] = [
-                    props,
-                    sch_attrs,
-                    pcb_attrs,
-                    sch[uid]["props"],
-                    pcb[uid]["props"],
-                ]
+                sources = [props, sch_attrs, pcb_attrs, sch[uid]["props"], pcb[uid]["props"]]
                 for source, attrs in ((item.source, sch_attrs), (part.source, pcb_attrs)):
                     embedded = source.data.get("attrs", {})
                     _require(

@@ -231,9 +231,9 @@ def _extract_fp_geom(fdoc: Any) -> dict[str, Any]:
             mechanical = r.kind == "HOLE"
             px = float(d.get("centerX", d.get("x", d.get("cx"))) or 0)
             py = float(d.get("centerY", d.get("y", d.get("cy"))) or 0)
-            angle = float(d.get("padAngle", d.get("angle")) or 0) + float(
-                d.get("relativeAngle") or 0
-            )
+            # 经嘉立创 4.1.128 真实 Gerber GTL 核验：defaultPad.width/height 已按封装局部朝向定义，
+            # 仅叠加 padAngle，不得再叠加 relativeAngle（否则会将大量 LCSC 焊盘错误多转 90°）。
+            angle = float(d.get("padAngle", d.get("angle")) or 0)
             hw, hh, drill_type = _drill(d, mechanical)
             dw, dh = _rotated_bounds(hw or hh, hh or hw, angle)
             item = dict(
@@ -256,7 +256,24 @@ def _extract_fp_geom(fdoc: Any) -> dict[str, Any]:
                 through = layer == 12 or hw > 0 or hh > 0
                 planar &= layer in (1, 2) and not through
                 dp = d.get("defaultPad") or {}
-                w, h = float(dp.get("width") or 30), float(dp.get("height") or 30)
+                pad_type = str(dp.get("padType") or "RECT")
+                if pad_type == "POLYGON" and isinstance(dp.get("path"), list):
+                    poly_nums = [float(v) for v in dp["path"] if isinstance(v, (int, float))]
+                    if len(poly_nums) >= 6:
+                        poly_xs = poly_nums[0::2]
+                        poly_ys = poly_nums[1::2]
+                        px = (min(poly_xs) + max(poly_xs)) / 2.0
+                        py = (min(poly_ys) + max(poly_ys)) / 2.0
+                        w = max(1.0, max(poly_xs) - min(poly_xs))
+                        h = max(1.0, max(poly_ys) - min(poly_ys))
+                        item["x"] = px
+                        item["y"] = py
+                        item["pad_angle"] = 0.0
+                        angle = 0.0
+                    else:
+                        w, h = float(dp.get("width") or 30), float(dp.get("height") or 30)
+                else:
+                    w, h = float(dp.get("width") or 30), float(dp.get("height") or 30)
                 pw, ph = _rotated_bounds(w, h, angle)
                 pw, ph = max(pw, dw), max(ph, dh)
                 # w/h 保持封装局部投影语义；世界坐标从未投影铜尺寸一次旋转。
@@ -266,7 +283,7 @@ def _extract_fp_geom(fdoc: Any) -> dict[str, Any]:
                         num=str(d.get("num") or r.local_id),
                         layer_id=layer,
                         through_hole=through,
-                        shape=str(dp.get("padType") or "RECT"),
+                        shape="RECT" if pad_type == "POLYGON" else pad_type,
                         copper_w=w,
                         copper_h=h,
                         w=round(pw, 2),

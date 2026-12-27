@@ -69,8 +69,21 @@ def review(doc: Row, before: list[Row], after: Sequence[Row | None]) -> Row:
     planned: list[Row] = []
     warnings: list[Row] = []
     blocked: list[Row] = []
-    if doc["baseline"].get("pin_sync") or doc["baseline"].get("catalog"):
-        raise ValueError("本地布局不支持改网或分离模块")
+    split = doc["baseline"].get("pin_sync", [])
+    detach = doc["baseline"].get("catalog", {}).get("detach")
+    if detach:
+        from .catalog_sheet import scope
+
+        scope(doc)
+        block_name = detach["plan"]["definition"]["boardName"]
+    changes: dict[tuple[str, ...], Row] = {
+        ("components", e["uid"], "pinInfoMap", e["pin"], "net"): e for e in split
+    }
+    if split:
+        from .layout_pin_sync import check_scope
+
+        check_scope(doc)
+        new_net = split[0]["new"]
     for side, left, right in zip(("原理图", "PCB"), before, after, strict=True):
         if not isinstance(left, dict) or not isinstance(right, dict):
             raise ValueError(f"{side}网表缺失")
@@ -87,6 +100,26 @@ def review(doc: Row, before: list[Row], after: Sequence[Row | None]) -> Row:
                 actual=_show(new),
             )
             prop = path[-1] if uid in base and len(path) == 4 and path[2] == "props" else ""
+            if (
+                detach
+                and prop == "Reuse Block"
+                and old == block_name
+                and (new is _MISSING or new == "")
+            ):
+                planned.append(item)
+                continue
+            if split and side == "PCB":
+                if (e := changes.get(path)) and old == e["old"] and new == e["new"]:
+                    planned.append(item)
+                    del changes[path]
+                    continue
+                if (
+                    path == ("designRule", "netRule", new_net)
+                    and old is _MISSING
+                    and new == {"net": new_net, "ruleMap": {"TrackPhysics": ""}}
+                ):
+                    planned.append(item)
+                    continue
             if prop == "PCB Layer" and side == "PCB":
                 move = moves.get(uid, {})
                 start = part["layer"]
@@ -118,6 +151,13 @@ def review(doc: Row, before: list[Row], after: Sequence[Row | None]) -> Row:
             if not blocked:
                 raise ValueError(f"{side}网表与批准器件集合不符")
             continue
+        if detach:
+            for uid in base:
+                if (
+                    left["components"][uid]["props"].get("Reuse Block") != block_name
+                    or right["components"][uid]["props"].get("Reuse Block", "") != ""
+                ):
+                    raise ValueError("模块引用未完全解除或原工程关联不符")
         if side == "PCB":
             # 两次均未提供板面属性时只依赖独立位姿证据。有明确板面时不接受过期值。
             for uid, part in base.items():
@@ -149,6 +189,8 @@ def review(doc: Row, before: list[Row], after: Sequence[Row | None]) -> Row:
                             actual=_show(b),
                         )
                     )
+    if changes:
+        raise ValueError("重开网表未实读到全部批准的支路变化")
     return dict(
         policy=POLICY,
         before_sha256=digest(before),

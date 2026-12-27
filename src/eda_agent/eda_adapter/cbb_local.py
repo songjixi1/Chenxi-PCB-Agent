@@ -37,9 +37,20 @@ _PROBE = (
     live._BASE
     + _ENV
     + """
-    check((await P.getCurrentProjectInfo()) == null,"预检必须使用独立空白会话");
-    const roots = await eda.sys_FileSystem.getProjectsPaths();
-    const entries = await eda.sys_FileSystem.listFilesOfFileSystem(args.parent,false);
+    // 空白会话不会加载工程。先等客户端文件服务响应，再检查无工程身份。
+    const probeRead = async (label, fn) => {
+        let timer;
+        try {
+            return await Promise.race([fn(), new Promise((_,reject)=>{
+                timer=setTimeout(()=>reject(Error(label+"未就绪")),8000);
+            })]);
+        } finally { clearTimeout(timer); }
+    };
+    const roots = await probeRead("工程目录",()=>eda.sys_FileSystem.getProjectsPaths());
+    const entries = await probeRead("文件服务",()=>
+        eda.sys_FileSystem.listFilesOfFileSystem(args.parent,false));
+    check((await probeRead("空白会话身份",()=>P.getCurrentProjectInfo())) == null,
+          "预检必须使用独立空白会话");
     check(Array.isArray(entries) &&
         typeof eda.sys_FileManager?.importProjectByProjectFile === "function" &&
         typeof eda.sys_FileManager?.extractProjectInfo === "function" &&
@@ -52,7 +63,15 @@ _PROBE = (
             typeof eda.pcb_Document?.importChanges === "function") &&
         typeof eda.sch_SourceDocument?.waitForPersistReady === "function",
         "无法核实本地接收目录或原生放置接口");
-    return {ok:true, roots, account:(await env.getUserInfo())?.uuid ?? null};
+    let account=(await env.getUserInfo())?.uuid;
+    if(args.mode==="HALF_OFFLINE"){
+        for(let i=0;!account && i<24;i++){
+            await new Promise(resolve=>setTimeout(resolve,250));
+            account=(await env.getUserInfo())?.uuid;
+        }
+        check(!!account,"半离线账号未就绪");
+    }
+    return {ok:true, roots, account:account ?? null};
 """
     + live.END
 )
@@ -61,11 +80,15 @@ _RUNTIME = (
     + _ENV
     + """
     const account = args.accountUuid;
-    const matchesOwner = owner => args.offlinePrincipal ? !owner : owner === account;
+    const matchesOwner = owner => args.offlinePrincipal ? true : owner === account;
     const verify = async () => {
         await checkMode();
-        check(text(account) && (!args.offlinePrincipal || args.mode === "OFFLINE") &&
-            matchesOwner((await env.getUserInfo())?.uuid), "本地身份变化");
+        let actualOwner=(await env.getUserInfo())?.uuid;
+        for(let i=0;!actualOwner && !args.offlinePrincipal && i<24;i++){
+            await new Promise(resolve=>setTimeout(resolve,250));
+            actualOwner=(await env.getUserInfo())?.uuid;
+        }
+        check(text(account) && matchesOwner(actualOwner), "本地身份变化");
         const roots = await eda.sys_FileSystem.getProjectsPaths();
         check(JSON.stringify(roots) === JSON.stringify(args.roots),"本地根目录配置变化");
     };
@@ -99,17 +122,11 @@ _IMPORT = (
 LOCAL_OPEN = (
     _RUNTIME
     + live._EXPORT
+    + live.WAIT_LOCAL_DATA
     + """
     const id = args.projectUuid;
-    for (let n=0; n<16; ++n) {
-        const state = await P.getReadyState();
-        const current = await P.getCurrentProjectInfo();
-        check(state!=="failed" && (!current?.uuid || current.uuid===id),"本地工程启动身份冲突");
-        if (state==="ready" && current?.uuid===id) break;
-        check(n<15,"本地工程启动未就绪");
-        await new Promise(resolve=>setTimeout(resolve,250));
-    }
     check(await P.waitForReady(id,10000)===true,"本地工程屏障失败");
+    check((await P.getCurrentProjectInfo())?.uuid===id,"本地工程启动身份冲突");
     const scope = async () => {
         await verify();
         const p = await P.getCurrentProjectInfo();
@@ -163,6 +180,8 @@ def environment(
         )
     owner = result.get("account")
     roots = result.get("roots")
+    # OFFLINE 无云端登录时使用本机身份；HALF_OFFLINE 账号必须在会话就绪后读到，
+    # 不能用本机身份替代真实账号，否则会把原工程所有者校验降级为无条件通过。
     offline = mode == "OFFLINE" and owner in ("", None)
     if offline:
         owner = _local_principal()

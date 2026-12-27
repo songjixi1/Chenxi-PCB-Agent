@@ -426,11 +426,6 @@ def _parse_footprint_text(raw_text: str) -> dict[str, Any]:
             pad_ang = float(row[9] or 0.0)
             hole = row[10] if len(row) > 10 else None
             dp = row[11] if len(row) > 11 else None
-            rel_ang = (
-                float(row[15] or 0.0)
-                if len(row) > 15 and isinstance(row[15], (int, float))
-                else 0.0
-            )
             pw, ph = 30.0, 30.0
             if isinstance(dp, list) and len(dp) >= 3:
                 nums = [float(v) for v in dp[1:] if isinstance(v, (int, float))]
@@ -442,7 +437,8 @@ def _parse_footprint_text(raw_text: str) -> dict[str, Any]:
                 pw = float(dp.get("width", 30.0) or 30.0)
                 ph = float(dp.get("height", 30.0) or 30.0)
             layer = int(row[5] or 1)
-            angle = pad_ang + rel_ang
+            # 嘉立创 4.x 真实 Gerber GTL 核验：defaultPad 尺寸仅按 padAngle 旋转，不叠加 relativeAngle
+            angle = pad_ang
             shape = str(
                 dp[0]
                 if isinstance(dp, list) and dp
@@ -886,7 +882,10 @@ def audit_silkscreen_state(
                 break
 
         for b_des, bb in body_boxes.items():
-            if comps[b_des].get("side", "Top") == side and box_gap(sb, bb) < 0.0:
+            if (
+                str(comps[b_des].get("side", "Top")).strip().lower() == side.lower()
+                and box_gap(sb, bb) < 0.0
+            ):
                 body_hits.append({"designator": des, "occluded_by": b_des})
                 break
 
@@ -928,13 +927,124 @@ def audit_silkscreen_state(
 
 def _diagonal_silk_sites(cx: float, cy: float) -> Iterator[tuple[float, float, float, float]]:
     """密集模块四边可能都被占用，按搜索半径从近到远补搜对角空位。"""
-    for distance in range(16, 289, 8):
-        for offset in range(0, distance + 1, 4):
+    for distance in (*range(16, 289, 8), *range(304, 385, 16)):
+        step = 4 if distance <= 288 else 8
+        for offset in range(0, distance + 1, step):
             for dx, dy in ((distance, offset), (offset, distance)):
                 for sx, sy in ((1, 1), (-1, 1), (1, -1), (-1, -1)):
                     for turn in (0.0, 90.0):
                         penalty = distance + offset * 0.3 + (22 if turn else 0)
                         yield cx + dx * sx, cy + dy * sy, turn, penalty
+
+
+def _nearest_silk_sites(
+    cx: float,
+    cy: float,
+    w: float,
+    h: float,
+    radius: float,
+    outline: Row,
+    margin: float,
+    obstacles: list[tuple[Box, float]],
+) -> Iterator[tuple[float, float]]:
+    """按位号半宽、半高外扩障碍，在各边界列求距器件中心最近的可用纵坐标。"""
+    xmin = max(outline["min_x"] + w + margin + 0.5, cx - radius)
+    xmax = min(outline["max_x"] - w - margin - 0.5, cx + radius)
+    ymin = max(outline["min_y"] + h + margin + 0.5, cy - radius)
+    ymax = min(outline["max_y"] - h - margin - 0.5, cy + radius)
+    if xmin > xmax or ymin > ymax:
+        return
+    spans = sorted(
+        (b - h - g, t + h + g, a - w - g, r + w + g)
+        for (a, b, r, t), g in obstacles
+        if a - w - g < xmax and r + w + g > xmin and b - h - g < ymax and t + h + g > ymin
+    )
+    # 留出落格余量。每列按从下到上的顺序合并禁区，最后补上板边。
+    eps = 0.05
+    xs = {cx, xmin, xmax}
+    for _, _, u, v in spans:
+        xs.update((u - eps, v + eps))
+    spans.append((ymax + eps, ymax + 1, xmin - 1, xmax + 1))
+    for x in sorted(xs, key=lambda v: (abs(v - cx), v)):
+        if not xmin <= x <= xmax:
+            continue
+        lo = ymin
+        for y0, y1, x0, x1 in spans:
+            if x0 < x < x1:
+                if lo <= y0 - eps:
+                    yield x, max(lo, min(cy, y0 - eps))
+                lo = max(lo, y1 + eps)
+                if lo > ymax:
+                    break
+
+
+def _tighten_silk(
+    board: Row,
+    poses: dict[str, Pose],
+    silk: dict[str, Row],
+    bodies: dict[str, Box],
+    placed: dict[str, tuple[int, Box]],
+    pads: dict[str, list[tuple[str, Box]]],
+    strings: list[tuple[int, Box]],
+    fixed: set[str],
+    gap: float,
+    margin: float,
+    shrink: bool,
+) -> None:
+    """只回收远置位号，既有可行结果作为保底。固定文字、板面和净距保持不变。"""
+    outline = board["outline"]
+    sides = {p["des"]: str(p.get("side", "Top")).lower() for p in board["components"]}
+    distances = {d: box_gap(bodies[d], p[1]) for d, p in placed.items() if d not in fixed}
+    order = sorted(
+        distances, key=lambda d: (-_text_visual_units(silk[d]["text"]), -distances[d], d)
+    )
+    for des in order:
+        layer, old = placed[des]
+        own = bodies[des]
+        if distances[des] < 75:
+            continue
+        sp = silk[des]
+        cx, cy = (own[0] + own[2]) / 2, (own[1] + own[3]) / 2
+        side = "Bottom" if layer == 4 else "Top"
+        obstacles = [(bb, 8.0) for d, bb in bodies.items() if sides[d] == side.lower()]
+        obstacles.extend((bb, 12.0) for _, bb in pads[side])
+        obstacles.extend(
+            (bb, gap + 1)
+            for d, (other_layer, bb) in placed.items()
+            if other_layer == layer and d != des
+        )
+        obstacles.extend((bb, gap + 1) for other_layer, bb in strings if other_layer == layer)
+        fs, sw = sp["font_size"], sp["stroke_width"]
+        sizes = [(fs, sw)]
+        if shrink:
+            sizes += [(f, s) for f, s in ((32.0, 5.0), (26.0, 4.5), (24.0, 4.0)) if f < fs]
+        old_anchor = math.dist(poses[des][:2], (sp["x"], sp["y"]))
+        old_center = math.hypot((old[0] + old[2]) / 2 - cx, (old[1] + old[3]) / 2 - cy)
+        # 三种距离均须减小。小幅收益优先保留既有位置、字号与水平阅读方向。
+        best = old_center + distances[des] + 0.35 * old_anchor - 20
+        text, origin = sp["text"], sp["origin"]
+        for font, stroke in sizes:
+            tw, th = _text_visual_units(text) * font + stroke, font * 1.12 + stroke
+            for angle, w, h in ((0.0, tw / 2, th / 2), (90.0, th / 2, tw / 2)):
+                penalty = 3.5 * (fs - font) + (12 if angle else 0)
+                sites = _nearest_silk_sites(cx, cy, w, h, old_center, outline, margin, obstacles)
+                for x, y in sites:
+                    dist = math.hypot(x - cx, y - cy)
+                    if dist >= old_center or dist + penalty >= best:
+                        continue
+                    ax, ay = _anchor_from_center(x, y, text, angle, font, stroke, origin)
+                    anchor = math.dist(poses[des][:2], (ax, ay))
+                    sb = silkscreen_world_bbox(text, ax, ay, angle, font, stroke, origin)
+                    edge = box_gap(sb, own)
+                    cost = dist + edge + 0.35 * anchor + penalty
+                    if cost >= best or anchor >= old_anchor or edge >= distances[des]:
+                        continue
+                    if inside_outline(sb, outline, margin):
+                        best = cost
+                        silk[des] = dict(
+                            sp, x=ax, y=ay, angle=angle, font_size=font, stroke_width=stroke
+                        )
+                        placed[des] = (layer, sb)
 
 
 def organize_silkscreen(
@@ -944,6 +1054,7 @@ def organize_silkscreen(
     min_silk_gap_mil: float = 18.0,
     board_margin_mil: float = 14.0,
     fixed_labels: set[str] | None = None,
+    allow_font_shrink: bool = False,
 ) -> dict[str, Any]:
     """独立自动丝印整理：统一阅读方向（仅 0°/90°），自动搜索无冲突紧邻空闲位。"""
     board = layout_geometry(board)
@@ -1071,13 +1182,21 @@ def organize_silkscreen(
         best_cost = 1e18
 
         side = "Bottom" if sp_layer == 4 else "Top"
-        bodies = [(d, b) for d, b in body_boxes.items() if comps[d].get("side", "Top") == side]
+        bodies = [
+            (d, b)
+            for d, b in body_boxes.items()
+            if str(comps[d].get("side", "Top")).strip().lower() == side.lower()
+        ]
         sites = chain(candidates, _diagonal_silk_sites(bcx, bcy))
         for i, (tcx, tcy, ang, base_pen) in enumerate(sites):
             if i == len(candidates) and (
                 best_choice is None
                 or best_cost < 900
-                or not any(box_gap(best_choice[3], body) < 0 for _, body in bodies)
+                # 位号与文字或焊盘相撞时，即使不压本体也应继续寻找对角空位。
+                or (
+                    best_cost < 15000
+                    and not any(box_gap(best_choice[3], body) < 0 for _, body in bodies)
+                )
             ):
                 break
             if i >= len(candidates) and best_cost < max(abs(tcx - bcx), abs(tcy - bcy)):
@@ -1095,18 +1214,20 @@ def organize_silkscreen(
             dist_own = max(0.0, box_gap(sb, bb))
             if cost + dist_own * 1.2 >= best_cost:
                 continue
-            # 硬惩罚 2：覆盖任意裸露焊盘
+            # 硬惩罚 2：覆盖任意裸露焊盘及阻焊开窗（嘉立创阻焊单边外扩 2~4 mil，保留 >= 8 mil 铜边净距）
             for _, pb in all_pads[side]:
                 if (
-                    sb[0] - pb[2] >= 4
-                    or pb[0] - sb[2] >= 4
-                    or sb[1] - pb[3] >= 4
-                    or pb[1] - sb[3] >= 4
+                    sb[0] - pb[2] >= 14
+                    or pb[0] - sb[2] >= 14
+                    or sb[1] - pb[3] >= 14
+                    or pb[1] - sb[3] >= 14
                 ):
                     continue
                 g_pad = box_gap(sb, pb)
-                if g_pad < 4.0:
-                    cost += 20000.0 + (4.0 - g_pad) * 100.0
+                if g_pad < 8.0:
+                    cost += 20000.0 + (8.0 - g_pad) * 120.0
+                elif g_pad < 14.0:
+                    cost += (14.0 - g_pad) * 12.0
             if cost >= best_cost:
                 continue
             # 硬惩罚 3：与已落位同层丝印及板级独立 STRING 丝印重叠
@@ -1143,15 +1264,150 @@ def organize_silkscreen(
 
         assert best_choice is not None
         ax, ay, ang, sb = best_choice
+        chosen_fs = fs
+        chosen_sw = sw
+        # 若默认字号在极密集去耦区仍无法避免遮挡本体/焊盘/丝印，在允许自适应缩字时按嘉立创可清晰印刷下限（32mil/5mil -> 26mil/4.5mil -> 24mil/4mil）自动重搜
+        if allow_font_shrink and best_cost >= 900.0:
+            shrink_tiers = [(32.0, 5.0), (26.0, 4.5), (24.0, 4.0)]
+            for try_fs, try_sw in shrink_tiers:
+                if try_fs > fs:
+                    continue
+                sub_best: tuple[float, float, float, tuple[float, float, float, float]] | None = (
+                    None
+                )
+                sub_cost = best_cost
+                sub_cands: list[tuple[float, float, float, float]] = []
+                for s_ang, s_ang_pen in ((0.0, 0.0), (90.0, 22.0)):
+                    stw = _text_visual_units(text) * try_fs + try_sw
+                    sth = try_fs * 1.12 + try_sw
+                    srw, srh = (stw, sth) if s_ang == 0.0 else (sth, stw)
+                    for margin in (8.0, 16.0, 28.0, 44.0, 66.0, 94.0, 130.0, 175.0, 230.0, 295.0):
+                        for dx in (0.0, -bw * 0.4, bw * 0.4, -bw * 0.8, bw * 0.8):
+                            sub_cands.append(
+                                (
+                                    bcx + dx,
+                                    by1 + margin + srh / 2.0,
+                                    s_ang,
+                                    s_ang_pen + margin * 0.4 + abs(dx) * 0.15,
+                                )
+                            )
+                            sub_cands.append(
+                                (
+                                    bcx + dx,
+                                    by0 - margin - srh / 2.0,
+                                    s_ang,
+                                    s_ang_pen + 4.0 + margin * 0.4 + abs(dx) * 0.15,
+                                )
+                            )
+                        for dy in (0.0, bh * 0.4, -bh * 0.4):
+                            sub_cands.append(
+                                (
+                                    bx0 - margin - srw / 2.0,
+                                    bcy + dy,
+                                    s_ang,
+                                    s_ang_pen + 8.0 + margin * 0.4 + abs(dy) * 0.15,
+                                )
+                            )
+                            sub_cands.append(
+                                (
+                                    bx1 + margin + srw / 2.0,
+                                    bcy + dy,
+                                    s_ang,
+                                    s_ang_pen + 8.0 + margin * 0.4 + abs(dy) * 0.15,
+                                )
+                            )
+                eff_silk_gap = min_silk_gap_mil
+                for idx_s, (tcx, tcy, tang, tpen) in enumerate(
+                    chain(sub_cands, _diagonal_silk_sites(bcx, bcy))
+                ):
+                    if idx_s == len(sub_cands) and sub_best is not None and sub_cost < 900.0:
+                        break
+                    if idx_s >= len(sub_cands) and sub_cost < max(abs(tcx - bcx), abs(tcy - bcy)):
+                        break
+                    if tpen >= sub_cost:
+                        continue
+                    tax, tay = _anchor_from_center(tcx, tcy, text, tang, try_fs, try_sw, orig)
+                    tsb = silkscreen_world_bbox(text, tax, tay, tang, try_fs, try_sw, orig)
+                    tc = tpen
+                    if not inside_outline(tsb, outline, board_margin_mil):
+                        tc += 50000.0
+                    tdist = max(0.0, box_gap(tsb, bb))
+                    if tc + tdist * 1.2 >= sub_cost:
+                        continue
+                    for _, pb in all_pads[side]:
+                        if (
+                            tsb[0] - pb[2] >= 14
+                            or pb[0] - tsb[2] >= 14
+                            or tsb[1] - pb[3] >= 14
+                            or pb[1] - tsb[3] >= 14
+                        ):
+                            continue
+                        gp = box_gap(tsb, pb)
+                        if gp < 8.0:
+                            tc += 20000.0 + (8.0 - gp) * 120.0
+                        elif gp < 14.0:
+                            tc += (14.0 - gp) * 12.0
+                    if tc >= sub_cost:
+                        continue
+                    for o_layer, other_b in placed_boxes.values():
+                        if o_layer != sp_layer:
+                            continue
+                        gs = box_gap(tsb, other_b)
+                        if gs < eff_silk_gap:
+                            tc += 15000.0 + (eff_silk_gap - gs) * 100.0
+                    for f_layer, f_box in fixed_str_boxes:
+                        if f_layer != sp_layer:
+                            continue
+                        gfs = box_gap(tsb, f_box)
+                        if gfs < eff_silk_gap:
+                            tc += 18000.0 + (eff_silk_gap - gfs) * 100.0
+                    if tc >= sub_cost:
+                        continue
+                    for o_des, o_bb in bodies:
+                        gb = box_gap(tsb, o_bb)
+                        if gb < 4.0:
+                            tc += (900.0 if o_des == des else 1600.0) + (4.0 - gb) * 15.0
+                    tc += tdist * 1.2
+                    if tc < sub_cost:
+                        sub_cost = tc
+                        sub_best = (tax, tay, tang, tsb)
+                        if tc < 60.0:
+                            break
+                if sub_best is not None and sub_cost < 900.0:
+                    ax, ay, ang, sb = sub_best
+                    chosen_fs, chosen_sw = try_fs, try_sw
+                    best_cost = sub_cost
+                    break
         placed_boxes[des] = (sp_layer, sb)
         after_silk[des] = {
             **sp,
             "x": ax,
             "y": ay,
             "angle": ang,
+            "font_size": chosen_fs,
+            "stroke_width": chosen_sw,
         }
 
-    after_audit = audit_silkscreen_state(board, poses, after_silk)
+    _tighten_silk(
+        board,
+        poses,
+        after_silk,
+        body_boxes,
+        placed_boxes,
+        all_pads,
+        fixed_str_boxes,
+        fixed_labels or set(),
+        min_silk_gap_mil,
+        board_margin_mil,
+        allow_font_shrink,
+    )
+    after_audit = audit_silkscreen_state(
+        board,
+        poses,
+        after_silk,
+        min_silk_gap_mil=min_silk_gap_mil,
+        board_margin_mil=board_margin_mil,
+    )
     silk_moves = []
     for des, sp in sorted(after_silk.items()):
         bsp = before_silk[des]
@@ -1167,6 +1423,11 @@ def organize_silkscreen(
                 "target_y_mil": sp["y"],
                 "target_angle_deg": sp["angle"],
                 "font_size": sp["font_size"],
+                **(
+                    {"stroke_width": sp["stroke_width"]}
+                    if allow_font_shrink and sp["font_size"] != bsp["font_size"]
+                    else {}
+                ),
                 "origin": sp["origin"],
             }
         )
@@ -1441,6 +1702,7 @@ _CONNECTOR_KEYWORDS = (
     "MOLEX",
     "DUPONT",
     "PINHEADER",
+    "WAFER-",
     "TERMINAL",
     "排针",
     "排母",
@@ -1452,7 +1714,7 @@ _CONNECTOR_KEYWORDS = (
 _NON_CONNECTOR_KEYWORDS = ("XTAL", "CRYSTAL", "OSC", "MHZ", "KHZ", "SCREW", "HOLE", "螺丝")
 _CONNECTOR_DES_RE = re.compile(r"^(?:J|CN|CON|JP|H)\d+$", re.IGNORECASE)
 _CONNECTOR_META_RE = re.compile(
-    r"(?:^|[^A-Z0-9])(?:\d+X0?\d+P|2541W[VR]|X\d{4}W[VR]|SM[DW]?\d+P|B\d+B-[A-Z]{2}|A\d{4}W[VR])(?:[^A-Z0-9]|$)",
+    r"(?:^|[^A-Z0-9])(?:PZ(?:2\.54|254)[RV]?-\d+-\d+P[A-Z]*|\d+[*X×]0?\d+P|2541W[VR]|X\d{4}W[VR]|SM[DW]?\d+P|B\d+B-[A-Z]{2}|A\d{4}W[VR])(?:[^A-Z0-9]|$)",
     re.IGNORECASE,
 )
 _CAPACITOR_DES_RE = re.compile(r"^C\d+$", re.IGNORECASE)

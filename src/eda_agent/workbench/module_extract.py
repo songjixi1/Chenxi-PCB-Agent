@@ -1,0 +1,430 @@
+"""工作台对当前整板做拓扑识别、只读图板预检和显式个人收藏。"""
+
+from __future__ import annotations
+
+import hashlib
+import re
+from pathlib import Path
+from typing import Any
+
+from eda_agent.circuit_composer.circuit_synthesis import build_subcircuit_blueprint
+from eda_agent.historical_assets.project_parser import parse_layout_board
+from eda_agent.module_engine.context_rules import build_dynamic_context
+from eda_agent.module_engine.manual_sources import ManualIndex
+from eda_agent.safe_executor import module_catalog as catalog
+from eda_agent.safe_executor.connector_groups import connector_candidates
+from eda_agent.safe_executor.historical_source import folder_snapshot
+from eda_agent.safe_executor.local_bindings import bound_library
+from eda_agent.safe_executor.local_design import _framed_capacitors
+from eda_agent.safe_executor.local_library import _derive_from_library_page
+
+Row = dict[str, Any]
+
+
+def _fingerprint(path: Path) -> str:
+    if path.suffix.lower() == ".eprj3":
+        return str(folder_snapshot(path).archive_sha256)
+    if path.suffix.lower() == ".epro2":
+        with path.open("rb") as f:
+            return hashlib.file_digest(f, "sha256").hexdigest()
+    raise ValueError("只支持已保存的本地工程或重开归档")
+
+
+def _label(candidate: Row, parts: Row) -> str:
+    ref = candidate["anchor"]
+    hint = (candidate.get("model_inference") or {}).get("hint", "")
+    if candidate.get("title"):
+        return f"{candidate['title']} · {ref}"
+    chip = parts[ref].get("mpn") or ""
+    connectors = [
+        d
+        for d in candidate["members"]
+        if d != ref and parts[d].get("has_through_hole") and re.search(r"[\u4e00-\u9fff]", d)
+    ]
+    if hint == "桥式驱动候选":
+        return f"{chip} 桥式驱动 · {'、'.join(connectors) or ref}".strip()
+    if hint == "供电串联边界候选":
+        return f"供电入口 · {ref}"
+    if hint in {"开关功率级候选", "稳压/转换候选", "电源转换候选"}:
+        return f"{chip} {hint.removesuffix('候选')} · {ref}".strip()
+    return f"{hint.removesuffix('候选').split('，')[0] or '功能模块'} · {ref}"
+
+
+def structure(archive: Path) -> list[Row]:
+    """与工程树共用已保存的图页和分组。不给浏览器拼接或裁剪器件清单。"""
+    from .geometry import read_views
+
+    path = archive.resolve(strict=True)
+    data = read_views(path)
+    rows = []
+    for view in data["views"]:
+        if not view["id"].startswith("sch:") or not view["components"]:
+            continue
+        page = view["id"].removeprefix("sch:")
+        sheet = view["name"]
+        groups: dict[str, list[Row]] = {}
+        for part in view["components"]:
+            groups.setdefault(part["module"] or "未分组", []).append(part)
+        # 整页与唯一分组完全相同时，只给一个选项。
+        options: list[tuple[str | None, list[Row]]] = [(None, view["components"])]
+        if len(groups) > 1:
+            options.extend(groups.items())
+        for group, parts in options:
+            members = sorted(p["ref"] for p in parts)
+            if len(members) != len(set(members)):
+                raise ValueError(f"图页「{sheet}」存在重复位号，请核对工程结构")
+            anchor = min(parts, key=lambda p: (-len(p["pads"]), p["ref"]))["ref"]
+            label = group or (next(iter(groups)) if len(groups) == 1 else sheet)
+            whole = group is None
+            title = sheet if whole and label == sheet else f"{sheet} · {label}"
+            if not whole and label == sheet:
+                title = f"{sheet} · 页内分组"
+            scope = "整页" if whole else "分组"
+            rows.append(
+                dict(
+                    source_type="EXPLICIT_PROJECT"
+                    if path.suffix.lower() == ".eprj3"
+                    else "EXPLICIT_ARCHIVE",
+                    source_project=str(path),
+                    source_sha256=data["baseline"],
+                    page=page,
+                    structure_group=group,
+                    sheet=sheet,
+                    anchor=anchor,
+                    members=members,
+                    title=title,
+                    summary=f"原理图「{sheet}」{scope}，共 {len(parts)} 件。按工程结构保留全部成员。",
+                )
+            )
+    if data["baseline"] != _fingerprint(path):
+        raise ValueError("读取期间工程发生变化，请重新打开工程结构")
+    return rows
+
+
+def scan(archive: Path) -> list[Row]:
+    """分文件工程和归档均按拓扑分组，避免把整个多功能图页误当一个模块。"""
+    path = archive.resolve(strict=True)
+    if path.suffix.lower() not in {".eprj3", ".epro2"}:
+        raise ValueError("请选择当前工程的本机快照")
+    board = parse_layout_board(path)
+    parts = {p["des"]: p for p in board["components"]}
+    by_uid = {p["uid"]: p for p in parts.values()}
+    if not parts or len(parts) != len(board["components"]) or len(by_uid) != len(parts):
+        raise ValueError("来源器件为空或位号、身份不唯一")
+    modules = build_dynamic_context(
+        path,
+        board=board,
+        functional_tree=True,
+        include_rules=False,
+        manual_index=ManualIndex(version="eda-agent/manuals/v1", records=[]),
+    )["modules"]
+    extras = _framed_capacitors(path, modules, by_uid)
+    candidates = connector_candidates(board, "", path)
+    for mod in modules:
+        core = sorted(
+            {by_uid[u]["des"] for ids in mod["sub_groups"].values() for u in ids if u in by_uid}
+        )
+        add = extras.get(str(mod["module_id"]), [])
+        members = sorted(set(core) | {p["designator"] for p in add})
+        if not members:
+            continue
+        candidates.append(
+            dict(
+                anchor=mod.get("anchor_designator") or members[0],
+                module_id=mod["module_id"],
+                core_members=core,
+                inferred_members=add,
+                members=members,
+                ports={
+                    role: [p["net"] for p in keys] for role, keys in mod["boundary_ports"].items()
+                },
+                model_inference=dict(
+                    category=mod["category"], hint=mod["function_evidence"]["hint"]
+                ),
+            )
+        )
+    if _fingerprint(path) != board["archive_sha256"]:
+        raise ValueError("识别期间工程发生变化，请重新读取")
+    seen: set[tuple[str, ...]] = set()
+    out = []
+    for item in candidates:
+        key = tuple(sorted(item["members"]))
+        if not key or key in seen or item.get("anchor") not in key:
+            continue
+        seen.add(key)
+        # 自动名称同时满足原生库文件名限制，型号中的斜杠不能变成路径。
+        title = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "·", _label(item, parts))[:48].rstrip(" .")
+        title = title or "候选模块"
+        anchor = parts[item["anchor"]]
+        hint = (item.get("model_inference") or {}).get("hint") or "候选模块"
+        out.append(
+            dict(
+                item,
+                source_type="EXPLICIT_PROJECT"
+                if path.suffix.lower() == ".eprj3"
+                else "EXPLICIT_ARCHIVE",
+                source_project=str(path),
+                source_sha256=board["archive_sha256"],
+                title=title,
+                summary=f"{hint}，基准 {anchor['des']}，共 {len(key)} 件。按原板连接识别，复用前需核实工况。",
+                mpns=sorted({parts[ref]["mpn"] for ref in key if parts[ref].get("mpn")}),
+                anchor_xy=[anchor["x"], anchor["y"]],
+            )
+        )
+    return out
+
+
+def _ports(board: Row, record: Row, result: Row, missing: list[str]) -> Row:
+    # 原图只按导线端点查名会漏掉接在同一线段中间的引脚。这里沿用派生器
+    # 已核实的图板实际连接，用跨模块端点判断边界，包括供电和地。
+    parts = record["parts"]
+    mapped = {c["source_designator"]: c for c in result["synthesize_blueprint"]["components"]}
+    inside: dict[str, set[str]] = {}
+    endpoints: dict[str, set[str]] = {}
+    unknown: set[str] = set()
+    for component in board["components"]:
+        ref = component["des"]
+        for number, net in component.get("pin_nets", {}).items():
+            if not net:
+                continue
+            label = f"{ref}.{number}"
+            endpoints.setdefault(net, set()).add(label)
+            if ref not in parts:
+                continue
+            inside.setdefault(net, set()).add(label)
+            pins = [p for p in parts[ref]["pins"] if p["number"] == str(number)]
+            if not pins or not mapped.get(ref, {}).get("pins", {}).get(str(number)):
+                missing.append(f"{label} 缺少可复核的原理图引脚连接")
+                unknown.add(net)
+                continue
+            for pin in pins:
+                pin["board_net"] = net
+    ports = {}
+    for net, names in inside.items():
+        outside = sorted(endpoints[net] - names)
+        kind = "EXTERNAL" if outside else "INTERNAL" if len(names) > 1 else "UNRESOLVED"
+        if kind == "UNRESOLVED":
+            missing.append(f"{net} 仅找到一个接点，需核对端口")
+        ports[net] = dict(
+            kind=kind,
+            inside_pins=sorted(names),
+            outside_pins=outside,
+            pin_count=len(endpoints[net]),
+            graph_board_verified=net not in unknown,
+        )
+    for ref, part in parts.items():
+        if not any(p.get("board_net") for p in part["pins"]):
+            missing.append(f"{ref} 未找到可核实的网络连接")
+    return ports
+
+
+def _preview_lines(record: Row, snap: Any) -> None:
+    # 子集提取不继承整页导线。示意图仅展示直接接触本组引脚的原图线段，
+    # 不把这些线段写入派生蓝图，避免复用时带入同页其他模块的接线。
+    contacts = {
+        tuple(round(x * 10, 4) for x in pin["at"])
+        for part in record["parts"].values()
+        for pin in part.get("pins", [])
+    }
+    for sheet in snap.sheets:
+        if sheet.document.uuid != record["page"]:
+            continue
+        for group in sheet.groups:
+            for line in group.segments:
+                ends = (line.start_mil, line.end_mil)
+                if any(tuple(round(v, 4) for v in pt) in contacts for pt in ends):
+                    record["lines"].append([v / 10 for pt in ends for v in pt])
+
+
+def _boundary_issues(result: Row, ports: Row) -> list[str]:
+    issues = []
+    for evidence in (ports, result.get("port_evidence", {})):
+        for key, proof in evidence.items():
+            net = proof.get("board_net") or key
+            if proof.get("graph_board_verified") is not True:
+                issues.append(f"网络 {net} 的原理图引脚与 PCB 焊盘未能逐一对应")
+            elif proof.get("kind") not in {"INTERNAL", "EXTERNAL"}:
+                issues.append(f"网络 {net} 的模块内外端点尚未确定")
+    for channel in result.get("channels") or []:
+        for net in channel.get("unresolved_nets") or []:
+            issues.append(f"网络 {net} 的模块内外端点尚未确定")
+    return issues
+
+
+def _material_only(result: Row, card: Row, ports: Row) -> bool:
+    """原位号单通道收藏。缺料可留待复用时补齐，图板和端口仍须完整。"""
+    refs = set(card["members"])
+    missing = [row["source_designator"] for row in result["missing_material_bindings"]]
+    channels = result.get("channels") or []
+    spec = result["synthesize_blueprint"]
+    bp = result.get("blueprint") or {}
+    if (
+        not missing
+        or len(set(missing)) != len(missing)
+        or sorted(missing) != card.get("missing_materials")
+        or result["ok"] is not False
+        or result["layout_evidence"]["status"] != "READY"
+        or result["layout_evidence"]["missing"]
+        or len(channels) != 1
+        or channels[0].get("unresolved_nets") != []
+        or set(channels[0].get("members", [])) != refs
+        or not ports
+        or _boundary_issues(result, ports)
+    ):
+        return False
+    # 当前预览不含宿主重映射。对原始输入按同一校验器复核，每个缺料位号
+    # 恰好产生一个阻断，不按提示文字放行，也不伪填料号或改写派生结果。
+    return (
+        bp.get("ok") is True
+        and bp.get("validated") is False
+        and bp.get("missing_material_bindings") == missing
+        and bp.get("designator_conflicts") == []
+        and bp.get("net_conflicts") == []
+        and bp.get("wiring_issues") == bp.get("blockers")
+        and len(bp.get("blockers") or []) == len(missing)
+        and set(bp.get("expected_pin_nets") or {}) == refs
+        and all(c.get("designator") == c.get("source_designator") for c in spec["components"])
+        and bp == build_subcircuit_blueprint(spec)
+    )
+
+
+def eligible_for_personal(previewed: Row) -> bool:
+    """只判断个人收藏；原生入库仍须全部通过。"""
+    result = previewed["result"]
+    card = previewed["card"]
+    if (
+        previewed.get("blocking_missing") != []
+        or previewed["missing"] != previewed.get("material_missing")
+        or card["status"] != "COMPLETE"
+        or result.get("copper_free_verified") is not True
+    ):
+        return False
+    if result["missing_material_bindings"]:
+        return _material_only(result, card, previewed["ports"])
+    return not previewed["missing"] and result["ok"] is True
+
+
+def preview(home: Path, archive: Path, candidate: Row, title: str) -> Row:
+    """仅使用服务端扫描出的候选。派生器不落盘，材料缺失仍可核对几何。"""
+    path = archive.resolve(strict=True)
+    if (
+        candidate.get("source_project") != str(path)
+        or not candidate.get("source_sha256")
+        or path.suffix.lower() not in {".eprj3", ".epro2"}
+    ):
+        raise ValueError("候选与当前来源不一致或内容已变化，请重新识别")
+    refs = candidate.get("members")
+    if (
+        not isinstance(refs, list)
+        or not refs
+        or not all(isinstance(d, str) and d.strip() for d in refs)
+        or len(set(refs)) != len(refs)
+        or candidate.get("anchor") not in refs
+    ):
+        raise ValueError("候选成员缺失或重复，请重新识别")
+    name = title.strip() or candidate["title"]
+    if len(name) > 96 or any(ord(ch) < 32 for ch in name):
+        raise ValueError("请使用最多 96 字的单行名称")
+    board = parse_layout_board(path)
+    anchor = candidate["anchor"]
+    by_ref = {p["des"]: p for p in board["components"]}
+    if board["archive_sha256"] != candidate["source_sha256"] or not set(refs) <= by_ref.keys():
+        raise ValueError("候选来源或器件已变化")
+    request = dict(
+        candidate=candidate,
+        name=name,
+        summary=candidate.get("summary", ""),
+        source_anchor=anchor,
+        channels=[
+            dict(
+                prefix="原组",
+                keep_identity=True,
+                pcb_anchor_x_mil=by_ref[anchor]["x"],
+                pcb_anchor_y_mil=by_ref[anchor]["y"],
+            )
+        ],
+    )
+    result = _derive_from_library_page(home, None, request)
+    if (
+        sorted(refs) != result["source_members"]
+        or result["layout_evidence"]["source_pcb"] != board["pcb_doc_uuid"]
+        or result["source_sha256"] != candidate["source_sha256"]
+    ):
+        raise ValueError("实际提取范围或主板身份与候选不一致")
+    marker = (
+        bound_library(home) if (home / "library.json").exists() else {"library_id": "preview-only"}
+    )
+    record = catalog._from_result(marker, result, request)
+    snap = folder_snapshot(path) if path.suffix.lower() == ".eprj3" else None
+    if (
+        not record
+        or set(record["parts"]) != set(refs)
+        or (snap.archive_sha256 if snap else _fingerprint(path)) != result["source_sha256"]
+    ):
+        raise ValueError("原始图板资料不完整或已过期，请重新核对")
+    material_missing = [
+        f"{p['source_designator']} 缺具体料号" for p in result["missing_material_bindings"]
+    ]
+    missing = list(result["layout_evidence"]["missing"])
+    if result["layout_evidence"]["status"] != "READY":
+        missing.append("PCB 位姿未完整匹配")
+    if result.get("copper_free_verified") is not True:
+        missing.append("未核实历史走线与铜皮已排除")
+    ports = _ports(board, record, result, missing)
+    record["ports"] = sorted(n for n, v in ports.items() if v["kind"] == "EXTERNAL")
+    if snap and not record["lines"]:
+        _preview_lines(record, snap)
+    # 复用目录中的版本规则，按补足后的真实端口、引脚与原图线段计算卡号。
+    record["id"] = catalog._record(
+        marker,
+        path,
+        record["page"],
+        record["source_type"],
+        record["parts"],
+        record["poses"],
+        record["lines"],
+        record["ports"],
+        name,
+        record["description"],
+    )["id"]
+    record["source_sha256"] = result["source_sha256"]
+    card = catalog._archived_card(home, record)
+    if card["status"] != "COMPLETE":
+        missing.append("图板资料不齐")
+    if not missing:
+        missing.extend(_boundary_issues(result, ports))
+    if material_missing:
+        if not missing and not _material_only(result, card, ports):
+            bp = result.get("blueprint") or {}
+            missing.extend(bp.get("designator_conflicts") or [])
+            missing.extend(bp.get("net_conflicts") or [])
+            if not missing:
+                missing.append("蓝图与原始器件或接线记录不一致，请重新识别并核对图页")
+    elif not result["ok"]:
+        missing.extend((result.get("blueprint") or {}).get("blockers") or ["派生蓝图预检未通过"])
+    return dict(
+        card=card,
+        missing=list(dict.fromkeys(material_missing + missing)),
+        material_missing=material_missing,
+        blocking_missing=list(dict.fromkeys(missing)),
+        ports=ports,
+        result=result,
+        request=request,
+        record=record,
+    )
+
+
+def save_personal(home: Path, previewed: Row) -> Row:
+    """仅由持有工作台和库锁的入口调用，不接收来自浏览器的原始记录。"""
+    card = previewed["card"]
+    marker = bound_library(home)
+    if not eligible_for_personal(previewed):
+        raise ValueError("候选仍有图板或连接缺项，请先修正后重新预览")
+    if marker["library_id"] != card["library_id"]:
+        raise ValueError("绑定库已变化，请重新预览")
+    if _fingerprint(Path(card["source_project"])) != card["source_sha256"]:
+        raise ValueError("来源已更新，请重新预览")
+    record = dict(previewed["record"])
+    if record["library_id"] != marker["library_id"] or catalog._archived_card(home, record) != card:
+        raise ValueError("预览内容与收藏对象不一致")
+    return catalog._store_record(home, marker, record, card["title"], "")

@@ -7,7 +7,17 @@ from tempfile import TemporaryDirectory
 from typing import Any
 
 from .capture import _archive
-from .client import Client, _mode, _object, _scratch, _session_id, _sessions, _value, detect
+from .client import (
+    Client,
+    _mode,
+    _object,
+    _scratch,
+    _session_id,
+    _sessions,
+    _value,
+    detect,
+    invalidate_sessions,
+)
 from .offline import _read_netlist, code_size
 from .online_project import _own_project, ids
 
@@ -287,9 +297,26 @@ VIEW = (
 )
 
 
+# --headless 返回时渲染进程可能还没有注册工程消息通道。
+# 必须先等数据层就绪。提前调用 getCurrentProjectInfo 可能一直等到 CLI 总超时。
+WAIT_LOCAL_DATA = """
+    {
+        const projectApi = eda.dmt_Project;
+        const end = Date.now() + 15000;
+        for (let attempt=0; ; ++attempt) {
+            const state = await projectApi.getReadyState();
+            if (state === "ready") break;
+            if (state === "failed") throw Error("本地工程启动失败");
+            if (Date.now() >= end || attempt >= 99) throw Error("本地工程数据就绪超时");
+            await new Promise(resolve=>setTimeout(resolve,150));
+        }
+    }
+"""
+
 # 路径已由 CLI 绑定，禁止再按 UUID 切换工程。定义板在本地重开时也可能显示为普通 PCB。
 _LOCAL_SCOPE = (
     _BASE
+    + WAIT_LOCAL_DATA
     + """
     let id;
     for (let n=0; n<24 && !id; ++n) {
@@ -351,19 +378,29 @@ _LOCAL_OBJ = (
 )
 
 
-def capture_obj(index: Path, pcb_uuid: str) -> bytes:
+def capture_obj(
+    index: Path,
+    pcb_uuid: str,
+    *,
+    client: Client | None = None,
+    session: tuple[str, int] | None = None,
+) -> bytes:
     """只采集已核实的本地主板，禁用自动补模，脚本和结果仅在内存中传递。"""
-    client = detect()
-    if _mode(client) not in ("HALF_OFFLINE", "OFFLINE"):
-        raise ValueError("仅允许本地模式采集 OBJ")
     if index.resolve(strict=True) != index or not index.is_file() or not pcb_uuid.strip():
         raise ValueError("本地工程或主板身份异常")
+    if client is None:
+        client = detect()
+    if session is None and _mode(client) not in ("HALF_OFFLINE", "OFFLINE"):
+        raise ValueError("仅允许本地模式采集 OBJ")
     limit = 24 << 20
     args = dict(ids=ids(index), pcb=pcb_uuid, limit=limit)
     script = "const args=" + json.dumps(args) + ";\n" + _LOCAL_OBJ
     code_size(script)
-    with _own_project(client, index) as (sid, _):
-        result = _object(_value(client, "invoke", "--session", sid, "--code", script))
+    if session is not None:
+        result = _object(_value(client, "invoke", "--session", session[0], "--code", script))
+    else:
+        with _own_project(client, index) as opened:
+            result = _object(_value(client, "invoke", "--session", opened[0], "--code", script))
     if result.get("ok") is not True:
         raise ValueError("只读 OBJ 采集失败", result.get("stage"))
     data = _archive(result, limit)
@@ -378,6 +415,7 @@ def open_view(
     """只对刚登记的新建可见 CLI 会话调用查看模板和释放句柄。"""
     if index is not None and _mode(client) not in ("HALF_OFFLINE", "OFFLINE"):
         raise ValueError("请在本地模式预览工程")
+    invalidate_sessions()
     existing = _sessions(client)
 
     def matches(row: dict[str, object]) -> bool:
@@ -395,6 +433,7 @@ def open_view(
         opened = _object(_value(client, "open", "--path", str(index), "--headless", "false"))
     sid = _session_id(opened)
     render = opened.get("renderId")
+    invalidate_sessions()
     if (
         sid in existing
         or type(render) is not int
@@ -409,6 +448,7 @@ def open_view(
         raise ValueError("可见会话未独立登记")
 
     def owned() -> None:
+        invalidate_sessions()
         row = _sessions(client).get(sid)
         if (
             not row
@@ -436,3 +476,4 @@ def open_view(
     finally:
         owned()
         _value(client, "session", "close", "--session", sid)
+        invalidate_sessions()

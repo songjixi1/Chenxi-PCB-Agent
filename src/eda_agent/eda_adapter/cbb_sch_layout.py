@@ -529,12 +529,15 @@ Table = Mapping[Pin, Any]
 class _Circuit:
     """Union pin, wire and label nodes. Only pin sets survive canonicalization."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, case_insensitive_nets: bool = False) -> None:
         self.parent: dict[tuple[Any, ...], tuple[Any, ...]] = {}
         self.names: dict[tuple[Any, ...], str] = {}
         self.components: dict[str, tuple[str, ...]] = {}
         self.pins: set[Pin] = set()
         self.contacts: set[Pin] = set()
+        # 端点是本实例内的电气短接，不是全板同名的电源标志。
+        self.short_nodes: set[tuple[Any, ...]] = set()
+        self.case_insensitive_nets = case_insensitive_nets
 
     def root(self, node: tuple[Any, ...]) -> tuple[Any, ...]:
         while node in self.parent:
@@ -550,10 +553,11 @@ class _Circuit:
 
     def label(self, node: tuple[Any, ...], name: str, anonymous: bool = False) -> None:
         if name:
-            label = ("anonymous" if anonymous else "net", name)
+            norm = name.upper() if (self.case_insensitive_nets and not anonymous) else name
+            label = ("anonymous" if anonymous else "net", norm)
             self.join(node, label)
             if not anonymous:
-                self.names[label] = name
+                self.names[label] = norm
 
     def partitions(self) -> dict[Pin, tuple[frozenset[Pin], bool, tuple[str, ...]]]:
         peers: dict[tuple[Any, ...], set[Pin]] = defaultdict(set)
@@ -572,8 +576,14 @@ class _Circuit:
         }
 
 
-def _circuit(source: Source | Table) -> _Circuit:
-    c = _Circuit()
+def _circuit(
+    source: Source | Table,
+    *,
+    allow_dangling_line_groups: bool = False,
+    case_sensitive_nets: bool = False,
+) -> _Circuit:
+    # ECO 核对需要保留原始网名分区，同时兼容原生图页的悬空图元和电源符号。
+    c = _Circuit(case_insensitive_nets=allow_dangling_line_groups and not case_sensitive_nets)
     if isinstance(source, Mapping):
         for p, row in source.items():
             c.pins.add(p)
@@ -594,21 +604,27 @@ def _circuit(source: Source | Table) -> _Circuit:
     s = _snapshot(source)
     symbols = _symbols(s)
     devices = {d.uuid: _meta(d).get("attributes") or {} for d in s.documents if d.kind == "DEVICE"}
+    blocked_codes = (
+        {"ATTRIBUTE_AMBIGUOUS", "LINE_GROUP_EMPTY"}
+        if allow_dangling_line_groups
+        else {"ATTRIBUTE_AMBIGUOUS", "LINE_GROUP_DANGLING", "LINE_GROUP_EMPTY"}
+    )
     for page in _pages(s):
-        if any(
-            f.code in {"ATTRIBUTE_AMBIGUOUS", "LINE_GROUP_DANGLING", "LINE_GROUP_EMPTY"}
-            for f in page.findings
-        ):
+        if any(f.code in blocked_codes for f in page.findings):
             raise ValueError("Incomplete schematic records")
         points: dict[Point, list[tuple[Any, ...]]] = defaultdict(list)
+
+        def _pt_key(pt: Point) -> Point:
+            return (round(pt[0], 3), round(pt[1], 3))
+
         for g in page.groups:
             if g.source.kind != "WIRE":
                 raise ValueError("Unsupported bus connectivity")
             for line in g.segments:
                 node = ("wire", page.document.uuid, line.source.local_id)
                 c.label(node, g.net or "")
-                points[line.start_mil].append(node)
-                points[line.end_mil].append(node)
+                points[_pt_key(line.start_mil)].append(node)
+                points[_pt_key(line.end_mil)].append(node)
         for i in page.instances:
             sym = symbols.get(i.symbol or "")
             if not sym:
@@ -631,9 +647,38 @@ def _circuit(source: Source | Table) -> _Circuit:
                 raise ValueError("Unresolved part")
             for pin in pins:
                 x, y, _ = native_pin(i.source.data, pin["source"])
-                pos = (x * 10, -y * 10)
+                pos = _pt_key((x * 10, -y * 10))
                 if not des:
-                    name = attrs.get("NET") or attrs.get("Name")
+                    if (
+                        _meta(sym).get("docType") == 22
+                        and _meta(sym).get("title") == "Short-Symbol"
+                    ):
+                        if len(pins) != 2:
+                            raise ValueError("短接符号必须有两个引脚")
+                        tie = ("short", page.document.uuid, i.source.local_id)
+                        c.short_nodes.add(tie)
+                        points[pos].append(tie)
+                        continue
+                    name = (
+                        attrs.get("NET")
+                        or attrs.get("Name")
+                        or attrs.get("Global Net Name")
+                        or defaults.get("Global Net Name")
+                        or defaults.get("Name")
+                    )
+                    if not name and allow_dangling_line_groups:
+                        sym_name = next(
+                            (
+                                str(r.data.get("value") or "")
+                                for r in sym.records
+                                if r.kind == "ATTR" and r.data.get("key") == "Symbol"
+                            ),
+                            "",
+                        )
+                        if sym_name.startswith("Ground-"):
+                            name = sym_name.split("-", 1)[1]
+                        elif sym_name:
+                            name = sym_name
                     if not name:
                         raise ValueError("Unnamed electrical symbol")
                     flag = ("flag", page.document.uuid, i.source.local_id)
@@ -659,12 +704,16 @@ def _circuit(source: Source | Table) -> _Circuit:
 
 
 def verify_schematic_netlist_equivalence(
-    before: Source | Table, after: Source | Table
+    before: Source | Table,
+    after: Source | Table,
+    *,
+    allow_dangling_line_groups: bool = False,
 ) -> dict[str, Any]:
     """Compare archives or (designator, pin) tables. '$' shorthand is anonymous.
     Explicit NET attributes and entries in 'nets' are always literal.
     """
-    a, b = _circuit(before), _circuit(after)
+    a = _circuit(before, allow_dangling_line_groups=allow_dangling_line_groups)
+    b = _circuit(after, allow_dangling_line_groups=allow_dangling_line_groups)
     left, right = a.partitions(), b.partitions()
     missing = sorted(a.components.keys() - b.components.keys())
     extra = sorted(b.components.keys() - a.components.keys())

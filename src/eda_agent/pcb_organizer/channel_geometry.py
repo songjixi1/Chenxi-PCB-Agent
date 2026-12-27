@@ -2,7 +2,7 @@
 
 from collections.abc import Mapping
 from math import dist
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 from . import generic_board as geo
 from .board_outline import BoardOutlineSpec, _edges, _inside, box_inside_outline, from_outline
@@ -16,6 +16,7 @@ from .power_paths import (
     Row,
     _between,
     _box_gap,
+    _distance,
     _number,
     _pad_key,
 )
@@ -33,6 +34,11 @@ class _Feature(NamedTuple):
     net: str
     layers: tuple[str, ...]
     box: Box
+    drill: bool = False
+    circular: bool = False
+    plated_net: str = ""
+    copper: tuple[float, float, str, float] | None = None
+    capsule: tuple[Point, Point, float] | None = None
 
     @property
     def center(self) -> Point:
@@ -93,14 +99,39 @@ def _features(board: Row, poses: Mapping[str, Pose]) -> tuple[dict[Key, _Feature
                     )
                 ):
                     raise _Unverified(f"{key} 焊盘身份、铜层或外框无效")
-                pads[key] = _Feature(key, pad.get("net") or "", layers, box)
+                shape = str(pad.get("shape") or "RECT").upper()
+                angle = at[2] + pad.get("pad_angle", 0)
+                capsule = None
+                if shape == "OVAL":
+                    radius = min(w, h) / 2
+                    dx, dy = geo.rot_pt(w / 2 - radius, h / 2 - radius, angle)
+                    cx, cy = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+                    capsule = ((cx - dx, cy - dy), (cx + dx, cy + dy), radius)
+                pads[key] = _Feature(
+                    key,
+                    pad.get("net") or "",
+                    layers,
+                    box,
+                    circular=shape in ("ELLIPSE", "CIRCLE", "ROUND") and abs(w - h) < _EPS,
+                    copper=(w, h, shape, angle),
+                    capsule=capsule,
+                )
             else:
                 key = d, str(pad.get("id") or f"#孔{i - len(copper)}")
             if hw or hh or i >= len(copper):
                 hole = geo.hole_world_bbox(pad, *at)
                 if not _valid(hole) or key in holes or (i >= len(copper) and key in pads):
                     raise _Unverified(f"{key} 钻孔身份或尺寸无效")
-                holes[key] = _Feature(key, "", _SIDES, hole)
+                plated = i < len(copper) and pad.get("through_hole") and len(pads[key].layers) == 2
+                holes[key] = _Feature(
+                    key,
+                    "",
+                    _SIDES,
+                    hole,
+                    True,
+                    pad.get("hole_type") == "ROUND" and abs(hw - hh) < _EPS,
+                    pads[key].net if plated else "",
+                )
     return pads, [*pads.values(), *holes.values()]
 
 
@@ -162,6 +193,107 @@ def _unknown(reason: str, span: float | None = None) -> Row:
     )
 
 
+def geometry_context(board: Row, poses: Mapping[str, Pose]) -> Row:
+    """公开只读几何上下文，供直连与局部探针共用同一套端点/板框证据。"""
+    outline, keepouts = _limits(board)
+    pads, features = _features(board, poses)
+    return {"outline": outline, "keepouts": keepouts, "pads": pads, "features": features}
+
+
+def _probe_distance(feature: Any, a: Point, b: Point) -> float:
+    if capsule := getattr(feature, "capsule", None):
+        p, q, radius = capsule
+        return float(_between(a, b, p, q) - radius)
+    if getattr(feature, "circular", False):
+        return float(_distance(feature.center, a, b) - (feature.box[2] - feature.box[0]) / 2)
+    return _box_gap(a, b, feature.box)
+
+
+def _required(context: Row, feature: Any, radius: float, hole_radius: float, half: float) -> float:
+    if not getattr(feature, "drill", False):
+        return radius
+    # 仅在试探本次同网镀孔端点且没有显式孔边规则时，允许铜接环，仍不得侵入钻孔。
+    if feature.key in context.get("terminal_rings", ()) and feature.plated_net == context.get(
+        "terminal_net"
+    ):
+        return half
+    return hole_radius
+
+
+def segment_blockers(
+    context: Row,
+    a: Point,
+    b: Point,
+    *,
+    net: str,
+    layer: str,
+    width_mil: float,
+    gap_mil: float,
+    hole_gap_mil: float | None = None,
+    edge_margin_mil: float | None = None,
+    keepout_margin_mil: float | None = None,
+) -> list[Key]:
+    """返回一段直线/折线边的保守阻挡。
+
+    圆、长圆和临时线段按实际半径检查，其余异网铜、孔和禁布区按包围盒保守判断。
+    同网铜允许进入，包围盒相交不等于确定封死。
+    """
+    if (
+        not all(map(_number, (a[0], a[1], b[0], b[1], width_mil, gap_mil)))
+        or width_mil <= 0
+        or gap_mil < 0
+    ):
+        raise _Unverified("线段或试算规则无效")
+    radius = width_mil / 2 + gap_mil
+    hole_radius = width_mil / 2 + (gap_mil if hole_gap_mil is None else hole_gap_mil)
+    edge = radius if edge_margin_mil is None else edge_margin_mil
+    keep = radius if keepout_margin_mil is None else keepout_margin_mil
+    if min(hole_radius, edge, keep) < 0:
+        raise _Unverified("孔边、板边或禁布余量为负")
+    blockers: list[Key] = []
+    extent = max(radius, hole_radius)
+    left, right = min(a[0], b[0]) - extent, max(a[0], b[0]) + extent
+    bottom, top = min(a[1], b[1]) - extent, max(a[1], b[1]) + extent
+    for feature in context["features"]:
+        x, y, r, t = feature.box
+        if x > right or r < left or y > top or t < bottom:
+            continue
+        if layer not in feature.layers or feature.net == net:
+            continue
+        required = _required(context, feature, radius, hole_radius, width_mil / 2)
+        if _probe_distance(feature, a, b) < required - _EPS:
+            blockers.append(feature.key)
+    for index, box in enumerate(context["keepouts"]):
+        if _box_gap(a, b, box) < keep - _EPS:
+            blockers.append(("禁布区", str(index)))
+    if not _within(a, b, context["outline"], edge):
+        blockers.append(("板框", ""))
+    return blockers
+
+
+def segment_min_margin(
+    context: Row,
+    a: Point,
+    b: Point,
+    *,
+    net: str,
+    layer: str,
+    width_mil: float,
+    gap_mil: float,
+    hole_gap_mil: float | None = None,
+) -> float | None:
+    """一段边的铜/孔最小剩余净距（mil）。不替代板边和禁布区的非负检查。"""
+    radius = width_mil / 2 + gap_mil
+    hole_radius = width_mil / 2 + (gap_mil if hole_gap_mil is None else hole_gap_mil)
+    values = []
+    for feature in context["features"]:
+        if layer not in feature.layers or feature.net == net:
+            continue
+        required = _required(context, feature, radius, hole_radius, width_mil / 2)
+        values.append(_probe_distance(feature, a, b) - required)
+    return min(values) if values else None
+
+
 def review_geometry(
     board: Row, poses: Mapping[str, Pose], paths: tuple[Path, ...], *, simultaneous: bool = True
 ) -> dict[str, Row]:
@@ -209,7 +341,8 @@ def review_geometry(
         conflicts: dict[str, list[str]] = {s: [] for s in layers}
         left, right = min(a[0], b[0]) - radius, max(a[0], b[0]) + radius
         low, high = min(a[1], b[1]) - radius, max(a[1], b[1]) + radius
-        for key, net, sides, box in features:
+        for feature in features:
+            key, net, sides, box = feature.key, feature.net, feature.layers, feature.box
             if net == p.net or key in (p.start, p.end):
                 continue
             if box[2] < left or box[0] > right or box[3] < low or box[1] > high:

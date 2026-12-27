@@ -1,0 +1,92 @@
+/* 当前编辑项与上次试布结果分开显示，长网名允许换行。 */
+#routeWidths:empty {display:none;}
+#routeWidths, #widthReport {min-width:0;}
+#widthEditor {
+  padding:.48em .72em;
+  color:#26476b;
+  background:#f0f6fe;
+  border-radius:.65em;
+}
+#widthEditor summary, #widthReport summary {
+  color:#1d5aae;
+  font-size:.94em;
+  font-weight:550;
+  cursor:pointer;
+}
+#widthCount {color:#0e7558;font-size:.94em;}
+#widthFields {
+  min-width:0;
+  display:grid;
+  grid-template-columns:minmax(0,1fr);
+  margin:.65em 0 0;
+  padding:0;
+  gap:.55em;
+  border:0;
+}
+#widthFields .wd-pair {
+  display:grid;
+  grid-template-columns:repeat(2,minmax(0,1fr)) auto;
+  align-items:end;
+  gap:.6em;
+}
+#widthFields label {font-size:.92em;}
+#widthFields select {width:100%;padding:0 .3em;height:2.1em;font-size:.93em;margin-top:.25em;}
+#widthFields .wd-four {grid-template-columns:repeat(3,minmax(0,1fr)) auto;}
+#widthFields label input {margin-top:.24em;}
+#widthFields input {padding:0 .4em;height:2.42em;color:#134e9b;background:#fff;}
+#widthFields input::placeholder {color:#778aa0;}
+#widthFields input:invalid {border-color:#cb5a3d;background:#fff7f5;}
+#widthFields :is(p,small) {font-size:.87em;color:#45617b;}
+#routePanel .wd-grid {
+  overflow:auto;
+  max-height:min(32vh,23em);
+  overscroll-behavior:contain;
+  border:1px solid #d5e3f2;
+  background:#fff;
+  border-radius:.55em;
+}
+#routePanel .wd-grid table {
+  border-collapse:separate;
+  border-spacing:0;
+  table-layout:fixed;
+  font-size:.91em;
+  width:100%;
+  min-width:30em;
+  text-align:left;
+}
+.wd-grid :is(td,th) {
+  padding:.38em .48em;
+  border-bottom:1px solid #e0eaf6;
+  overflow-wrap:anywhere;
+}
+.wd-grid th {font-weight:550;}
+.wd-grid thead th {
+  position:sticky;
+  top:0;
+  z-index:1;
+  background:#e2efff;
+  color:#30597e;
+}
+#widthFields .wd-grid summary {font-size:1em;}
+.wd-grid th small {display:block;font-weight:400;}
+#widthFields th:nth-child(1) {width:37%;}
+#widthFields th:nth-child(3) {width:24%;}
+#widthFields th:nth-child(4) {width:18%;}
+#widthReport th:nth-child(1) {width:27%;}
+#widthReport th:nth-child(2) {width:17%;}
+#widthReport th:nth-child(3) {width:14%;}
+#widthReport ol {
+  padding:.25em 0;
+  list-style:none;
+  margin:.35em 0;
+  color:#315779;
+  font-size:.92em;
+  overflow-wrap:anywhere;
+  max-height:9em;
+  overflow:auto;
+}
+#widthReport .wd-grid {margin-top:.5em;}
+@media (max-width:500px) {
+  #widthFields .wd-pair {grid-template-columns:repeat(2,minmax(0,1fr));}
+  #widthFields .wd-pair:not(.wd-four) #widthReset {grid-column:1/-1;}
+}

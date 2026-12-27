@@ -1580,6 +1580,7 @@ def _candidate(
                 blockers.append("最终器件位姿超出四位小数精度")
                 continue
             report["congestion"] = {k: v for k, v in congestion.items() if k != "cells"}
+            report["congestion_cells"] = congestion.get("cells", [])
             report["power_path_score"] = score_layout_power_paths(board, poses, paths=paths)
             report["board_channels"] = review_board_channels(moved, poses, channel_plan)
             if (

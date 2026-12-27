@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 import sqlite3
 from collections import Counter
@@ -373,6 +374,166 @@ def load_master_package(
     return payload, card
 
 
+def _project_origin(card: dict[str, Any], receipt_id: str, instance_id: str) -> dict[str, Any]:
+    """只接受已重开验收的工程库实例。比较图板实读与母版相对姿态，不从展示名猜来源。"""
+    from eda_agent.pcb_organizer.generic_board import rot_pt
+
+    from .cbb_executor import _standalone_plan
+    from .historical_source import read_layout_board
+    from .stage1_ledger import ROOT, ExecutionJournal
+
+    state = ExecutionJournal(readonly=True).inspect(receipt_id)
+    if state["frozen"] or state["state"] not in {
+        "COMPLETED_LAYOUT_VERIFIED_UNROUTED",
+        "COMPLETED_VERIFIED_REOPENED",
+    }:
+        raise ValueError("工程库实例未完成重开验收或已冻结")
+    history = state["history"]
+    approval = history["reserved"]
+    receipt = history[state["state"]]["receipt"]
+    if (
+        approval["kind"] != "cbb"
+        or not approval["standalone"]
+        or instance_id not in approval["library_sources"]
+    ):
+        raise ValueError("回执不含所选脱源实例")
+    path = Path(approval["library_sources"][instance_id]).with_name("cbb_instantiation_plan.json")
+    if not path.is_relative_to(ROOT / ".work/evidence") or path.resolve() != path:
+        raise ValueError("工程库来源计划路径不可信")
+    plan = _standalone_plan(path)
+    (item,) = (p for p in plan.instances if p.instance_id == instance_id)
+    receiver = receipt["receiver"]
+    (placed,) = (r for r in receipt["placed_instances"] if r["instance_id"] == instance_id)
+    if (
+        not plan.local_path
+        or plan.digest() != approval["plan_hash"]
+        or receipt["plan_digest"] != plan.digest()
+        or placed["landing_library_uuid"] not in {"project", receiver["project_uuid"]}
+        or item.module_id != card["module_id"]
+        or item.revision != card["revision"]
+        or item.master_cbb_sha256 != card["master_cbb_sha256"]
+        or any(m.get("selection_pending") for m in item.members)
+    ):
+        raise ValueError("工程库实例与母版版本不一致")
+    details = [
+        r for r in receipt["verification"]["component_details"] if r["instance_id"] == instance_id
+    ]
+    index = Path(receiver["local_project_path"])
+    if (
+        not index.is_relative_to(ROOT / ".work")
+        or index.resolve() != index
+        or index != Path(plan.local_path)
+        or index.suffix.lower() != ".eprj3"
+    ):
+        raise ValueError("工程库不在原登记位置")
+    board = read_layout_board(index)
+    current = {p["uid"]: p for p in board["components"]}
+    if (
+        len(current) != len(board["components"])
+        or board["pcb_doc_uuid"] != receiver["pcb_doc_uuid"]
+    ):
+        raise ValueError("工程库主板或成员身份不唯一")
+    poses = {}
+    for row in details:
+        part = current[row["live_unique_id"]]
+        at = [part["x"], part["y"], part["ang"] % 360, part["layer"]]
+        px, py, angle, layer = row["reopened_pose"]
+        if (
+            not part["fp_verified"]
+            or part.get("fp_reference_conflict")
+            or part["des"] != row["live_designator"]
+            or part["pin_nets"] != row["reopened_pin_nets"]
+            or at != [px, py, angle % 360, layer]
+        ):
+            raise ValueError("工程库现场与重开时的封装、位姿或接网不符")
+        poses[row["historical_unique_id"]] = at
+    layout = card["pcb_layout"]
+    if len(poses) != len(details) or len(poses) != len(layout["members"]):
+        raise ValueError("重开成员无法唯一映射")
+    x, y, _, _ = poses[layout["anchor_uid"]]
+    for member in layout["members"]:
+        px, py, angle, layer = poses[member["uid"]]
+        dx, dy = rot_pt(px - x, py - y, -item.group_rotation_deg)
+        if (
+            layer != (1 if member["side"] == "Top" else 2)
+            or math.dist((dx, dy), (member["dx_mil"], member["dy_mil"])) > 0.0002
+            or abs(math.remainder(angle - member["angle_deg"] - item.group_rotation_deg, 360))
+            > 0.0001
+        ):
+            raise ValueError("工程库重开相对布局不等于母版")
+    return dict(
+        receipt_id=receipt_id,
+        instance_id=instance_id,
+        project=receiver["friendly_name"],
+        cbb_uuid=placed["cbb_uuid"],
+        cbb_name=placed["cbb_name"],
+        reopened_sha256=receipt["reopened_archive_sha256"],
+    )
+
+
+def link_project(
+    root: Path,
+    module_id: str,
+    revision: int,
+    receipt_id: str,
+    instance_id: str,
+    *,
+    register_visible: bool = False,
+) -> dict[str, Any]:
+    """来源关联和本机工程列表登记分开核验，重入不会覆盖母版或重新建库。"""
+    card = load_package(root, module_id, revision)
+    origin = _project_origin(card, receipt_id, instance_id)
+    path = _directory(root, module_id) / f"origin-{revision}.json"
+    if path.exists():
+        if (
+            path.resolve(strict=True) != path
+            or path.stat().st_size > 16384
+            or json.loads(path.read_bytes()) != origin
+        ):
+            raise ValueError("已登记其他来源，禁止覆盖")
+    else:
+        with path.open("x", encoding="utf-8") as stream:
+            json.dump(origin, stream, ensure_ascii=False, indent=2)
+    if register_visible:
+        from .catalog_registration import register
+        from .stage1_ledger import ExecutionJournal
+
+        prior = ExecutionJournal(readonly=True).inspect(receipt_id)["history"]
+        if (
+            prior["bound"]["local_mode"] == "HALF_OFFLINE"
+            and not prior["reserved"]["baseline"]["preexisting_components"]
+        ):
+            return dict(origin, registration=register(root, module_id, revision))
+    return origin
+
+
+def _display_origin(origin: dict[str, Any], card: dict[str, Any]) -> dict[str, Any]:
+    """原始关联保留作审计。分离后的查找结果不再给出已删除的工程内符号。"""
+    from .stage1_ledger import VERIFIED, ExecutionJournal
+
+    journal = ExecutionJournal(readonly=True)
+    bound = journal.inspect(origin["receipt_id"])["history"]["bound"]
+    current = journal.latest_workspace(bound["project_uuid"])
+    if current["state"] in VERIFIED:
+        base = current["history"]["reserved"]["baseline"]
+        detached = base.get("catalog", {}).get("detach")
+        if detached:
+            master = detached["master"]
+            if (
+                master["origin_receipt"] != origin["receipt_id"]
+                or master["sha256"] != card["master_cbb_sha256"]
+            ):
+                raise ValueError("原库分离记录与母版不一致")
+            return dict(
+                project=origin["project"],
+                receipt_id=current["receipt_id"],
+                definition_detached=True,
+                layout_source="STANDALONE_MASTER",
+                master_sha256=master["sha256"],
+            )
+    return origin
+
+
 def layout_templates(
     root: Path,
     materials: set[tuple[str, str]],
@@ -416,7 +577,12 @@ def layout_templates(
             if link.is_symlink() or link.resolve() != link:
                 raise ValueError("来源索引路径异常")
             if link.exists():
-                raise ValueError("不接受依赖外部台账的旧来源索引")
+                if link.stat().st_size > 16384:
+                    raise ValueError("来源索引过大")
+                origin = json.loads(link.read_bytes())
+                if origin != _project_origin(card, origin["receipt_id"], origin["instance_id"]):
+                    raise ValueError("工程库来源变更，保留独立布局")
+                card = dict(card, project_origin=_display_origin(origin, card))
             cards.append(dict(card, master_board=board))
         except (
             ValueError,

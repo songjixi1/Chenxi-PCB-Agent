@@ -15,8 +15,43 @@ from .capture import _read
 from .client import Client, _blank_session, _scratch
 from .write_permit import WritePermit, require_write
 
+_IMPORT_INTO_ROOT = (
+    local._RUNTIME
+    + """
+    const data = Uint8Array.from(atob(args.archiveBase64),c=>c.charCodeAt(0));
+    const file = new File([data],args.friendlyName+".epro2",{type:"application/octet-stream"});
+    const info = await eda.sys_FileManager.extractProjectInfo(file);
+    check(info?.title===args.friendlyName && info.cbbProject===false,"空白库模板身份异常");
+    check(args.roots.includes(args.folder),"目标根目录未在客户端登记");
+    const entries = await eda.sys_FileSystem.listFilesOfFileSystem(args.folder,false);
+    const exists = Array.isArray(entries) && entries.some(e => {
+        const label = typeof e === "string" ? e : (e?.name ?? e?.fileName ?? "");
+        return label.toLowerCase() === args.friendlyName.toLowerCase();
+    });
+    check(Array.isArray(entries) && !exists && (await P.getCurrentProjectInfo()) == null,
+        "同名历史模块库目录已存在或导入会话非空");
+    await verify();
+    deadline();
+    const result = await eda.sys_FileManager.importProjectByProjectFile(file,"JLCEDA Pro",
+        {importOption:"ImportDocument"},
+        {operation:"Offline Client Local Path",folderPath:args.folder,fileFormat:"eprj3"});
+    check(result?.itemType==="Project" && result.uuid===args.projectUuid &&
+          result.friendlyName===args.friendlyName && matchesOwner(result.teamUuid) &&
+          !result.folderUuid, "空白历史模块库回执缺失或身份不符，须只读对账");
+    return {ok:true,projectUuid:result.uuid};
+"""
+    + live.END
+)
 
-def import_new(client: Client, home: Path, index: Path, raw: bytes) -> str:
+
+def import_new(
+    client: Client,
+    home: Path,
+    index: Path,
+    raw: bytes,
+    *,
+    into_registered_root: bool = False,
+) -> str:
     permit = require_write(client, "import_new")
     env = permit.baseline
     folder = index.parent.parent
@@ -34,17 +69,28 @@ def import_new(client: Client, home: Path, index: Path, raw: bytes) -> str:
     )
     if index.parent.name != index.stem or str(index) != env["local_project_path"]:
         raise ValueError("导入目标不符")
-    folder.mkdir(parents=True, exist_ok=False)
+    if into_registered_root:
+        if not folder.is_dir() or index.parent.exists():
+            raise ValueError("目标根目录不存在或同名工程目录已存在，拒绝覆盖")
+    else:
+        if folder.exists():
+            if not folder.is_dir() or any(folder.iterdir()):
+                raise ValueError("独立接收目录须为空目录，拒绝覆盖已有内容")
+        else:
+            folder.mkdir(parents=True, exist_ok=False)
     local._directory(folder)
+    script = _IMPORT_INTO_ROOT if into_registered_root else local._IMPORT
     with TemporaryDirectory(dir=_scratch(home)) as td, _blank_session(client) as session:
-        result = _read(client, session, Path(td) / "import.js", local._IMPORT, args)
+        result = _read(client, session, Path(td) / "import.js", script, args)
     if result.get("projectUuid") != uid:
         raise ValueError("导入身份未知")
     permit.register(uid)
     return uid
 
 
-def receiver(client: Client, index: Path, env: dict[str, Any]) -> local._LocalReceiver:
+def receiver(
+    client: Client, index: Path, env: dict[str, Any], *, sid: str = ""
+) -> local._LocalReceiver:
     uid = projects.ids(index)[1]
     scope = dict(
         accountUuid=env["account_uuid"],
@@ -64,7 +110,7 @@ def receiver(client: Client, index: Path, env: dict[str, Any]) -> local._LocalRe
         {},
         designated=True,
     )
-    item.files = item.check()
+    item.files = item.check(sid)
     return item
 
 
@@ -193,17 +239,25 @@ def _place_module(
 
 
 def fabrication(
-    client: Client, home: Path, index: Path, env: dict[str, Any], out: Path
+    client: Client,
+    home: Path,
+    index: Path,
+    env: dict[str, Any],
+    out: Path,
+    *,
+    session: tuple[str, int] | None = None,
 ) -> dict[str, Any]:
     """读取本机输出的实际丝印、开窗及禁布区证据，不发起制造订单。"""
     from .batch_local import _SCOPE
     from .capture import _archive
 
-    item = receiver(client, index, env)
-    with TemporaryDirectory(dir=_scratch(home)) as td, projects._own_project(client, index) as sess:
-        res = item.invoke(
-            sess,
-            Path(td) / "layers.js",
+    active_sid = session[0] if session else ""
+    item = receiver(client, index, env, sid=active_sid)
+
+    def collect(active_session: tuple[str, int], folder: Path) -> dict[str, Any]:
+        return item.invoke(
+            active_session,
+            folder / "layers.js",
             _SCOPE
             + """
             await activate(target.pcbDocUuid,3);
@@ -227,7 +281,14 @@ def fabrication(
             + live.END,
             {},
         )
-    if item.check() != item.files:
+
+    with TemporaryDirectory(dir=_scratch(home)) as td:
+        if session is None:
+            with projects._own_project(client, index) as own:
+                res = collect(own, Path(td))
+        else:
+            res = collect(session, Path(td))
+    if item.check(active_sid) != item.files:
         raise ValueError("导出期间工程变化")
     for name in ("all", "letters"):
         (out / (name + ".zip")).write_bytes(_archive(dict(encoded=res.pop(name)), 8 << 20))

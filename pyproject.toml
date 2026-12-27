@@ -1,15 +1,17 @@
 [build-system]
-requires = ["setuptools>=69"]
+requires = ["setuptools>=77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
-description = "Chenxi PCB Agent for local, unrouted PCB placement"
+license = "GPL-3.0-only"
+license-files = ["LICENSE", "NOTICE.md", "THIRD_PARTY_NOTICES.md"]
+description = "Xingluoyin - Chenxi PCB Agent for JLCEDA Pro"
 name = "eda-agent-local"
-version = "0.1.0a1"
+version = "0.4.15"
 requires-python = ">=3.11,<3.13"
 dependencies = [
     "pydantic>=2.9,<3", "networkx>=3.3,<4", "typer>=0.12", "rich>=13.9",
-    "shapely>=2.0,<3", "gerbonara>=1.5,<2",
+    "numpy>=1.26,<3", "shapely>=2.1,<3", "gerbonara>=1.5,<2",
     "jinja2>=3.1,<4", "httpx>=0.27", "pypdf>=6.10,<7",
 ]
 
@@ -22,6 +24,10 @@ eda-local = "eda_agent.cli.local:main"
 [tool.setuptools.packages.find]
 where = ["src"]
 include = ["eda_agent*", "contracts*"]
+
+[tool.setuptools.package-data]
+"eda_agent" = ["THIRD_PARTY_NOTICES.md"]
+"eda_agent.workbench" = ["static/*.html", "static/*.js", "static/*.css", "static/*.png", "static/*.svg"]
 
 [tool.setuptools.data-files]
 "share/eda-agent" = ["knowledge/cbb/device_families.toml"]
@@ -46,5 +52,5 @@ select = ["E4", "E7", "E9", "F", "I", "B", "UP"]
 python_version = "3.11"
 strict = true
 cache_dir = ".work/mypy-cache"
-mypy_path = ["src"]
+mypy_path = ["src", "."]
 explicit_package_bases = true

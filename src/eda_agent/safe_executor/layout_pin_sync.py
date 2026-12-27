@@ -48,5 +48,21 @@ def after_sync(before: Row, changes: list[Row]) -> Row:
 
 
 def check_scope(doc: Row) -> None:
-    if "pin_sync" in doc["baseline"] or doc["before"] != doc["after"]:
-        raise ValueError("本地布局不得变更接网")
+    from .human_signer import DOMAIN
+
+    base = doc["baseline"]
+    if "pin_sync" not in base:
+        if doc["before"] != doc["after"]:
+            raise ValueError("普通布局不得变更接网")
+        return
+    workspace = base.get("writeback", {})
+    if (
+        doc["domain"] != DOMAIN
+        or not workspace.get("designated")
+        or not workspace.get("receipt_id")
+        or not workspace.get("prior_archive_sha256")
+        or "continuation" in base
+        or "sheet_review" in base
+        or after_sync(doc["before"], base["pin_sync"]) != doc["after"]
+    ):
+        raise ValueError("拆网必须绑定已登记工程、独立人工签批与逐脚目标")

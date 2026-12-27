@@ -81,10 +81,25 @@ def _merge_document(docs: dict[str, Document], doc: Document, merged: list[str])
         return
 
     def signature(d: Document) -> tuple[bytes, list[bytes], list[bytes]]:
+        from hashlib import sha256
+
         from eda_agent.eda_adapter.cbb_live import _editor_hash
 
+        # 4.1.128 源数据写原理图与 PCB 同步会在内嵌库资源的 HEAD 中产生 user/updateTime 等会话元数据差异，
+        # 只要库资源核心标识与全部图元记录、删除记录完全一致即视为同一份库资源。
+        if d.kind in LIBRARY_KINDS:
+            core_head = {
+                k: v
+                for k, v in d.head.data.items()
+                if k not in ("user", "updateTime", "editVersion", "client")
+            }
+            head_sig = sha256(
+                json.dumps(core_head, sort_keys=True, ensure_ascii=False).encode("utf-8")
+            ).digest()
+        else:
+            head_sig = _editor_hash(d.head)
         return (
-            _editor_hash(d.head),
+            head_sig,
             sorted(_editor_hash(r) for r in d.records),
             sorted(r.content_hash for r in d.tombstones),
         )

@@ -32,23 +32,39 @@ def fetch(folder: Path, data: dict[str, Any]) -> dict[str, Any]:
     if tool:
         for n in pages:
             prefix = folder / ("page-" + str(n))
-            subprocess.run(
-                [
-                    tool,
-                    "-scale-to",
-                    "1350",
-                    "-f",
-                    str(n),
-                    "-l",
-                    str(n),
-                    "-singlefile",
-                    "-png",
-                    str(pdf),
-                    str(prefix),
-                ],
-                check=True,
-                timeout=20,
-                capture_output=True,
-            )
+            prefix.with_suffix(".png").write_bytes(render_page(pdf, n))
             images.append(str(prefix.with_suffix(".png")))
-    return dict(url=url, file=str(pdf), images=images, excerpt=info)
+    from hashlib import sha256
+
+    image_hashes = {Path(p).name: sha256(Path(p).read_bytes()).hexdigest() for p in images}
+    return dict(url=url, file=str(pdf), images=images, image_sha256=image_hashes, excerpt=info)
+
+
+def render_page(pdf: Path, n: int) -> bytes:
+    """从同一文件的物理页重新渲染，以便比对独立图页。"""
+    tool = shutil.which("pdftoppm")
+    if not tool or type(n) is not int or n < 1:
+        raise ValueError("缺少原图渲染工具或页码无效")
+    try:
+        image = subprocess.run(
+            [
+                tool,
+                "-scale-to",
+                "1350",
+                "-f",
+                str(n),
+                "-l",
+                str(n),
+                "-singlefile",
+                "-png",
+                str(pdf),
+            ],
+            check=True,
+            timeout=20,
+            capture_output=True,
+        ).stdout
+    except subprocess.SubprocessError as exc:
+        raise ValueError("无法重现指定原图") from exc
+    if not image.startswith(b"\x89PNG"):
+        raise ValueError("原图无法解码")
+    return image

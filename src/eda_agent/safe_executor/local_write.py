@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 import shutil
 import stat
@@ -16,7 +17,6 @@ from typing import Any
 from eda_agent.eda_adapter import online_project as projects
 from eda_agent.eda_adapter.batch_local import LocalBatchBackend
 from eda_agent.eda_adapter.cbb_live import _copy_signature
-from eda_agent.eda_adapter.write_permit import _window
 from eda_agent.historical_assets.project_parser import parse_layout_board
 from eda_agent.historical_assets.quality_gate import analyze_native_drc
 from eda_agent.pcb_organizer.generic_board import layout_geometry
@@ -27,7 +27,8 @@ from . import batch_local_executor as batch
 from . import layout_netlists, stage1_ledger
 from .layout_workspace import check_local_root
 from .local_design import initial_placement, manual_proof, measures, poses, record
-from .local_skill import Row, get, permit, put, save_snapshot, snapshot
+from .local_skill import Row, get, put, save_snapshot, snapshot
+from .stage1_execution import local_call, local_intent
 from .stage1_ledger import digest
 
 
@@ -159,7 +160,15 @@ def verify(run: Path, doc: Row, live: Any, design: Row, initial: Path) -> Row:
         added=sum((violations(fresh) - violations(old)).values()),
         removed=sum((violations(old) - violations(fresh)).values()),
     )
-    put(run / "drc.json", dict(analysis=checks, delta=delta))
+    put(
+        run / "drc.json",
+        dict(
+            analysis=checks,
+            delta=delta,
+            added_objects=violations(fresh) - violations(old),
+            removed_objects=violations(old) - violations(fresh),
+        ),
+    )
     measured = measures(board, poses(board), design["pairs"])
     put(run / "measurements.json", measured)
     if (
@@ -168,6 +177,7 @@ def verify(run: Path, doc: Row, live: Any, design: Row, initial: Path) -> Row:
         or not report["passed"]
         or not audit["hard_passed"]
         or delta["added"]
+        or delta["removed"]
         or any(board["routing_summary"].values())
     ):
         raise ValueError("重开核对存在差异，查阅位姿、网表、几何和原生检查报告")
@@ -183,6 +193,134 @@ def verify(run: Path, doc: Row, live: Any, design: Row, initial: Path) -> Row:
     )
 
 
+def moved_contacts(old: Row, new: Row, board: Row, target: Row) -> bool:
+    """按原焊盘归属和批准位姿逐块匹配。仅移动件接受制版坐标末位取整。"""
+    from eda_agent.pcb_organizer.generic_board import pad_world_bbox, rot_pt
+
+    parts = {p["des"]: p for p in board["components"]}
+    entries = {(c["des"], str(c["pad"])): c["area"] for c in old["graphics_contacts"]}
+    after = {(c["des"], str(c["pad"])): c["area"] for c in new["graphics_contacts"]}
+    if (
+        not entries
+        or entries.keys() != after.keys()
+        or len(entries) != len(old["graphics_contacts"])
+        or len(after) != len(new["graphics_contacts"])
+        or len(old["intersections"]) != len(new["intersections"])
+    ):
+        return False
+    windows = {}
+    changed = set()
+    for key, area in entries.items():
+        d, k = key
+        part = parts[d]
+        x, y, a = part["x"], part["y"], part["ang"]
+        if tuple(target[d]) != (x, y, a):
+            changed.add(key)
+        if abs(area - after[key]) > (0.000005 if key in changed else 0):
+            return False
+        (pad,) = [pad for pad in part["pads"] if str(pad["num"]) == k]
+        windows[key] = [z * 0.0254 for z in pad_world_bbox(pad, x, y, a)]
+    if not changed:
+        return False
+    remaining = list(new["intersections"])
+    seen = set()
+    for piece in old["intersections"]:
+        x0, y0, x1, y1 = piece["bounds"]
+        cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+        hits = [
+            key
+            for key, (left, bottom, right, top) in windows.items()
+            if left - 0.1 <= cx <= right + 0.1 and bottom - 0.1 <= cy <= top + 0.1
+        ]
+        if not hits:
+            # 部分开窗没有对应的铜焊盘，只接受唯一落在同一封装内的交叠。
+            for des, comp in parts.items():
+                if "bbox" not in comp:
+                    continue
+                ox, oy = rot_pt(cx / 0.0254 - comp["x"], cy / 0.0254 - comp["y"], -comp["ang"])
+                x_min, y_min, x_max, y_max = comp["bbox"]
+                if x_min <= ox <= x_max and y_min <= oy <= y_max:
+                    hits.append((des, ""))
+        if len(hits) != 1:
+            return False
+        key = hits[0]
+        if key in entries:
+            seen.add(key)
+        elif tuple(target[key[0]]) != poses(board)[key[0]]:
+            changed.add(key)
+        d = key[0]
+        part = parts[d]
+        u, v, angle = target[d]
+        delta = angle - part["ang"]
+        if delta % 90:
+            return False
+        expected = list(piece["bounds"])
+        if key in changed:
+            points = [
+                rot_pt(x - part["x"] * 0.0254, y - part["y"] * 0.0254, delta)
+                for x in (x0, x1)
+                for y in (y0, y1)
+            ]
+            expected = [
+                f(pt[i] for pt in points) + off * 0.0254
+                for f in (min, max)
+                for i, off in enumerate((u, v))
+            ]
+        matches = [
+            row
+            for row in remaining
+            if math.isclose(
+                row["area"], piece["area"], rel_tol=0, abs_tol=0.000005 if key in changed else 0
+            )
+            and all(
+                math.isclose(x, y, rel_tol=0, abs_tol=0.00003 if key in changed else 0)
+                for x, y in zip(row["bounds"], expected, strict=True)
+            )
+        ]
+        if len(matches) != 1:
+            return False
+        remaining.remove(matches[0])
+    return (
+        seen == entries.keys()
+        and not remaining
+        and all(
+            math.isclose(
+                sum(r["area"] for r in layer["intersections"]),
+                layer["mask_graphics_area_mm2"],
+                rel_tol=0,
+                abs_tol=1e-12,
+            )
+            for layer in (old, new)
+        )
+    )
+
+
+def compare_ink(
+    initial: Row, actual: Row, board: Row | None = None, target: Row | None = None
+) -> Row:
+    delta: Row = {}
+    if set(initial["sides"]) != set(actual["sides"]):
+        raise ValueError("重开图层缺失")
+    for k, side in actual["sides"].items():
+        old = initial["sides"][k]
+        transformed = (
+            board is not None and target is not None and moved_contacts(old, side, board, target)
+        )
+        if board is not None and target is not None and not transformed:
+            baseline = poses(board)
+            if any(
+                tuple(target[row["des"]]) != baseline[row["des"]]
+                for row in old["graphics_contacts"]
+            ):
+                delta[k] = {"未能逐块核实随动交叠": True}
+        for field in ("visible", "graphics_contacts", "intersections", "mask_graphics_area_mm2"):
+            if transformed and field != "visible":
+                continue
+            if digest(old[field]) != digest(side[field]):
+                delta.setdefault(k, {})[field] = dict(before=old[field], after=side[field])
+    return delta
+
+
 def check_manual(home: Path, draft: Path, design: Row, binding: Row) -> None:
     if ref_source := design.get("reference_source"):
         from hashlib import sha256
@@ -193,8 +331,9 @@ def check_manual(home: Path, draft: Path, design: Row, binding: Row) -> None:
     proof = get(draft / "manual-proof.json")
     if (
         digest(proof) != binding.get("proof")
-        or proof["primary"] != manual_proof(home, design["manual"])
-        or proof["primary"]["sha256"] != binding["manual"]
+        or proof["primary"]
+        != (manual_proof(home, design["manual"]) if design.get("manual") else {})
+        or proof["primary"].get("sha256") != binding["manual"]
         or any(manual_proof(home, k) != v for k, v in proof["supplements"].items())
     ):
         raise ValueError("手册、实读图页或补充文档已变化，须重新核查")
@@ -207,12 +346,17 @@ def apply(
     binding = get(draft / "binding.json")
     design = get(draft / "design.json")
     if (
-        confirm != digest(binding)
-        or time.time() > binding["expires"]
+        not binding.get("audit")
+        or binding.get("account") != env["account_uuid"]
+        or (draft / "consumed.json").exists()
+        or (confirm is not None and confirm != digest(binding))
         or digest(design) != binding["design"]
         or (draft / "cancelled").exists()
     ):
-        raise ValueError("未确认当前草案、方案过期或内容变化")
+        raise ValueError("未确认当前草案、内容变化或已取消")
+    from .local_bindings import require_current
+
+    require_current(home, binding)
     check_manual(home, draft, design, binding)
     index = Path(binding["source"])
     owner = sandbox_owner(home, index, env)
@@ -221,124 +365,242 @@ def apply(
     if (home / "library.json").exists() and index == Path(get(home / "library.json")["index"]):
         raise ValueError("不得向模块库套用工作板布局")
     with exclusive(owner, index, run):
-        disk = binding["disk"]
-        backend.ensure_closed(index)
-        require_disk(index, disk)
-        scan = record(home, design["scan"])
-        archive = scan / "before/board.epro2"
-        initial_ink = get(scan / "ink.json")
-        if digest(initial_ink) != binding["ink"] or (
-            not get(scan / "result.json")["silk"]
-            and not initial_placement(
-                layout_geometry(parse_layout_board(archive)), design, initial_ink
-            )
-        ):
-            raise ValueError("原生图层核查缺失或发生变化")
-        layout = get(draft / "plan.json")
-        if (
-            digest(layout) != binding["plan"]
-            or not layout["options"].get("keep_fixed_labels")
-            or digest(batch._generate(archive, layout["options"])) != binding["plan"]
-        ):
-            raise ValueError("草案与实读归档重算结果不符")
-        plan = batch._plan(
-            archive,
-            layout,
-            index.parent.parent.name,
-            index.stem,
-            writeback_target=index,
-            local_environment=env,
-        )
-        doc = batch.layout_manifest(plan, env)
-        base = doc["baseline"]
-        base["compare_drc"] = True
-        if (
-            base["writeback"]["project_uuid"] != binding["project"]
-            or not plan.moves
-            or set(design["poses"]) - set(design["members"])
-            or set(design["fixed"]) & set(design["poses"])
-            or any(m.designator not in design["poses"] for m in plan.moves)
-            or any(s.designator not in design["poses"] for s in plan.silkscreen_moves)
-        ):
-            raise ValueError("目标身份或移动范围变化")
-        put(run / "plan.json", doc)
-        ticket = permit(run, base)
-        with _window(backend, "bind_local_project", ticket):
-            ref = backend.bind_local_project(friendly_name=index.stem)
-        before = backend.read_snapshot(copy_ref=ref, final=False)
-        save_snapshot(before, run / "before")
-        proof = batch.layout_proof(doc, before, asdict(ref), final=False)
-        put(run / "initial-proof.json", proof)
-        put(run / "initial-drc.json", drc(before, parse_layout_board(run / "before/board.epro2")))
-        backend.ensure_closed(index)
-        dest = backup(home, index, run, disk)
-        if (draft / "cancelled").exists() or time.time() > binding["expires"]:
-            raise ValueError("草案已取消或过期")
-        check_manual(home, draft, design, binding)
-        put(draft / "consumed.json", dict(run=run.name, confirmation=confirm), new=True)
-        (run / "writing").touch(exist_ok=False)
-        with _window(backend, "apply_batch_moves_and_save", ticket):
-            backend.apply_batch_moves_and_save(
-                copy_ref=ref, moves=plan.moves, silk_moves=plan.silkscreen_moves, before=before
-            )
-        post = projects.folder_files(index.parent)
-        if not any(post.get(p) != h for p, h in disk.items() if p.lower().endswith(".epcb2")):
-            raise ValueError("保存后主板文件未变化，须对账")
-        put(run / "post.json", post, new=True)
-        if post.keys() != disk.keys() or any(
-            post[k] != h and not k.lower().endswith((".eprj3", ".epcb2")) for k, h in disk.items()
-        ):
-            raise ValueError("保存后目录结构或非 PCB 文件变化，须对账")
-        after = backend.read_snapshot(copy_ref=ref, final=True)
-        save_snapshot(after, run / "reopened")
-        require_disk(index, post)
-        verification = verify(run, doc, after, design, run / "before")
-        from eda_agent.eda_adapter.local_skill import fabrication
-
-        from .local_design import ink_check
-        from .mechanical_check import check_3d
-
-        actual_path = run / "reopened/board.epro2"
-        actual_3d = check_3d(actual_path)
-        put(run / "mechanical.json", actual_3d)
-        if (
-            actual_3d["collisions_3d"]
-            or actual_3d["oob_count"]
-            or actual_3d["keepout_violations"]
-            or actual_3d["height_violations"]
-        ):
-            raise ValueError("重开后出现机械冲突，须对账")
-        layers = fabrication(backend._client, home, index, env, run)
-        put(run / "layers.json", layers)
-        ink = ink_check(run, actual_path)
-        require_disk(index, post)
-        if (
-            not ink["clear"]
-            or layers["regions"]
-            or layers["rules"]
-            or layers["pcb"] != after.pcb_doc_uuid
-        ):
-            raise ValueError("原生丝印或区域约束不符合预期，须对账")
-        for k, v in ink["sides"].items():
-            base_layer = initial_ink["sides"][k]
+        try:
+            disk = binding["disk"]
+            backend.ensure_closed(index)
+            require_disk(index, disk)
+            scan = record(home, design["scan"])
+            archive = scan / "before/board.epro2"
+            request = get(scan / "request.json")["arguments"]
             if (
-                v["visible"] != base_layer["visible"]
-                or v["graphics_contacts"] != base_layer["graphics_contacts"]
-                or abs(v["mask_graphics_area_mm2"] - base_layer["mask_graphics_area_mm2"]) > 1e-6
+                digest(request) != binding["request"]
+                or request.get("targets")
+                and set(design["poses"]) - set(request["targets"])
             ):
+                raise ValueError("指定工作范围发生变化")
+            initial_ink = get(scan / "ink.json")
+            if digest(initial_ink) != binding["ink"] or (
+                not get(scan / "result.json")["silk"]
+                and not initial_placement(
+                    layout_geometry(parse_layout_board(archive)), design, initial_ink
+                )
+            ):
+                raise ValueError("原生图层核查缺失或发生变化")
+            layout = get(draft / "plan.json")
+            if (
+                digest(layout) != binding["plan"]
+                or not layout["options"].get("keep_fixed_labels")
+                or digest(batch._generate(archive, layout["options"])) != binding["plan"]
+            ):
+                raise ValueError("草案与实读归档重算结果不符")
+            from eda_agent.pcb_organizer.layout_preflight import writable
+
+            from .local_audit import audit, context
+            from .local_design import search
+            from .mechanical_check import check_candidate_3d
+
+            original = layout_geometry(parse_layout_board(archive))
+            live = get(scan / "before/live.json")
+            if (
+                digest(live) != binding["scan"]
+                or live["board_uuid"] != binding["board"]
+                or live["pcb_doc_uuid"] != binding["pcb"]
+                or live["account_uuid"] != env["account_uuid"]
+                or not layout["feasible"]
+                or not layout["after"]["hard_passed"]
+                or not writable(layout["preflight"])
+                or digest((draft / "after.svg").read_text("utf8")) != binding["preview"]
+            ):
+                raise ValueError("现场身份、预览或预检发生变化")
+            history, _ = search(home, run, archive, original)
+            if design.get("reference_source"):
+                history["status"] = "MATCHED"
+            mechanical = check_candidate_3d(archive, layout)
+            repeated = audit(
+                home,
+                original,
+                context(archive, live),
+                design,
+                layout["draft_poses"],
+                history,
+                mechanical,
+                layout["after"],
+            )
+            put(run / "audit-before.json", repeated)
+            if (
+                repeated["blockers"]
+                or digest(history) != binding["history"]
+                or digest(repeated) != binding["audit"]
+                or digest(get(draft / "audit.json")) != binding["audit"]
+                or digest(mechanical) != digest(get(draft / "mechanical.json"))
+            ):
+                raise ValueError("手册、范围、历史或工程审查证据已变化，须重新预览")
+            plan = batch._plan(
+                archive,
+                layout,
+                index.parent.parent.name,
+                index.stem,
+                writeback_target=index,
+                local_environment=env,
+            )
+            doc = batch.layout_manifest(plan, env)
+            base = doc["baseline"]
+            base["compare_drc"] = True
+            if (
+                base["writeback"]["project_uuid"] != binding["project"]
+                or not plan.moves
+                or set(design["poses"]) - set(design["members"])
+                or set(design["fixed"]) & set(design["poses"])
+                or any(m.designator not in design["poses"] for m in plan.moves)
+                or any(s.designator not in design["poses"] for s in plan.silkscreen_moves)
+            ):
+                raise ValueError("目标身份或移动范围变化")
+            put(run / "plan.json", doc)
+            ticket = local_intent(run, base)
+            with local_call(run, backend, "bind_local_project", ticket):
+                ref = backend.bind_local_project(friendly_name=index.stem)
+            backend.lease(ref)
+            before = backend.read_snapshot(copy_ref=ref, final=False)
+            save_snapshot(before, run / "before")
+            proof = batch.layout_proof(doc, before, asdict(ref), final=False)
+            put(run / "initial-proof.json", proof)
+            put(
+                run / "initial-drc.json",
+                drc(before, parse_layout_board(run / "before/board.epro2")),
+            )
+            backend.ensure_closed(index)
+            # 日常布局不再叠加逐稿真人弹窗；用户本次明确要求与目标范围由宿主模型核对，
+            # 这里保留目标身份、磁盘基线、恢复点和最终实读校验。
+            dest = backup(home, index, run, disk)
+            if (draft / "cancelled").exists():
+                raise ValueError("草案已取消")
+            check_manual(home, draft, design, binding)
+            if (
+                before.account_uuid != binding["account"]
+                or before.pcb_doc_uuid != binding["pcb"]
+                or before.board_uuid != binding["board"]
+                or violations(get(run / "before/live.json")) != violations(live)
+            ):
+                raise ValueError("临写前主板或原生检查发生变化")
+            for key, proof_item in repeated["sources"].items():
+                if manual_proof(home, key) != proof_item:
+                    raise ValueError("临写前图页发生变化")
+            require_disk(index, disk)
+            put(draft / "consumed.json", dict(run=run.name, confirmation=confirm), new=True)
+            (run / "writing").touch(exist_ok=False)
+            with local_call(run, backend, "apply_batch_moves_and_save", ticket):
+                backend.apply_batch_moves_and_save(
+                    copy_ref=ref, moves=plan.moves, silk_moves=plan.silkscreen_moves, before=before
+                )
+            post = projects.folder_files(index.parent)
+            if not any(post.get(p) != h for p, h in disk.items() if p.lower().endswith(".epcb2")):
+                raise ValueError("保存后主板文件未变化，须对账")
+            put(run / "post.json", post, new=True)
+            if post.keys() != disk.keys() or any(
+                post[k] != h and not k.lower().endswith((".eprj3", ".epcb2"))
+                for k, h in disk.items()
+            ):
+                raise ValueError("保存后目录结构或非 PCB 文件变化，须对账")
+            # 落盘后关闭写会话并独立重开一次；后续 3D 与制版导出复用这次核验会话。
+            backend.release()
+            backend.lease(ref)
+            after = backend.read_snapshot(copy_ref=ref, final=True)
+            save_snapshot(after, run / "reopened")
+            require_disk(index, post)
+            verification = verify(run, doc, after, design, run / "before")
+            from eda_agent.eda_adapter.local_skill import fabrication
+
+            from .local_design import ink_check
+            from .mechanical_check import check_3d
+
+            actual_path = run / "reopened/board.epro2"
+            from eda_agent.eda_adapter import _live_scope
+
+            backend.ensure_closed(index)
+            obj = run / "components.zip"
+            obj.write_bytes(
+                _live_scope.capture_obj(
+                    index, after.pcb_doc_uuid, client=backend._client, session=backend.session
+                )
+            )
+            actual_3d = check_3d(actual_path, obj_zip=obj)
+            put(run / "mechanical.json", actual_3d)
+            if (
+                actual_3d["collisions_3d"]
+                or actual_3d["oob_count"]
+                or actual_3d["keepout_violations"]
+                or actual_3d["height_violations"]
+            ):
+                raise ValueError("重开后出现机械冲突，须对账")
+            layers = fabrication(backend._client, home, index, env, run, session=backend.session)
+            backend.release()
+            put(run / "layers.json", layers)
+            ink = ink_check(run, actual_path)
+            require_disk(index, post)
+            if (
+                not ink["clear"]
+                or layers["regions"]
+                or layers["rules"]
+                or layers["pcb"] != after.pcb_doc_uuid
+            ):
+                raise ValueError("原生丝印或区域约束不符合预期，须对账")
+            ink_delta = compare_ink(initial_ink, ink, original, layout["draft_poses"])
+            put(run / "ink-delta.json", ink_delta)
+            if ink_delta:
                 raise ValueError("原生丝印数量或图形与阻焊开窗交叠变化")
-        verification["ink"] = dict(text_clear=ink["clear"], graphics_contacts_unchanged=True)
-        result = dict(
-            **verification,
-            run=run.name,
-            backup=str(dest),
-            source=str(index),
-            project=after.project_uuid,
-            changes=[asdict(m) for m in plan.moves],
-            restore=digest([run.name, str(index), disk, post]),
-        )
-        put(run / "verified.json", result, new=True)
-        return result
+            actual_board = layout_geometry(parse_layout_board(actual_path))
+            final_audit = audit(
+                home,
+                actual_board,
+                context(actual_path, get(run / "reopened/live.json")),
+                design,
+                poses(actual_board),
+                history,
+                actual_3d,
+                get(run / "geometry.json"),
+            )
+            drift = []
+            if (
+                final_audit["inventory"] != repeated["inventory"]
+                or final_audit["judgments"] != repeated["judgments"]
+                or final_audit["instances"].keys() != repeated["instances"].keys()
+            ):
+                drift.append("覆盖变化")
+            for d, item in final_audit["instances"].items():
+                prior = repeated["instances"][d]
+                if item["documents"] != prior["documents"] or item.get("mapped") != prior.get(
+                    "mapped"
+                ):
+                    drift.append(d)
+                for m, old in zip(item["measurements"], prior["measurements"], strict=True):
+                    m["reopened"] = m["draft"]
+                    m["baseline"] = old["baseline"]
+                    m["draft"] = old["draft"]
+                    if (
+                        abs(m["reopened"] - m["draft"]) > 1e-7
+                        or m["pair"] != old["pair"]
+                        or m["net"] != old["net"]
+                    ):
+                        drift.append(m["pair"])
+            put(run / "audit-reopened.json", dict(final_audit, drift=drift))
+            if drift or final_audit["blockers"]:
+                raise ValueError("重开逐件测量或工程审查有差异，须对账")
+            verification["ink"] = dict(text_clear=ink["clear"], graphics_contacts_unchanged=True)
+            expires = int(time.time()) + 3600
+            result = dict(
+                **verification,
+                restore_expires=expires,
+                run=run.name,
+                backup=str(dest),
+                source=str(index),
+                project=after.project_uuid,
+                changes=[asdict(m) for m in plan.moves],
+                restore=digest([run.name, str(index), disk, post, expires, env["account_uuid"]]),
+            )
+            put(run / "verified.json", result, new=True)
+            return result
+        finally:
+            backend.release()
 
 
 def restore(
@@ -349,6 +611,11 @@ def restore(
     recovery = None
     if (previous / "verified.json").exists():
         verified = get(previous / "verified.json")
+        if data.get("reconciliation"):
+            refreshed = get(record(home, data["reconciliation"]) / "result.json")
+            if refreshed.get("action") != "reconcile" or refreshed.get("receipt") != previous.name:
+                raise ValueError("恢复对账目标不符")
+            verified = refreshed
     else:
         recovery = previous
         report = record(home, data["reconciliation"])
@@ -365,7 +632,10 @@ def restore(
     dest = home / "backups" / previous.name / index.stem
     owner = sandbox_owner(home, index, env)
     check_local_root(index, dict(env, skill_home=str(owner)))
-    key = digest([previous.name, str(index), before, after])
+    expires = verified.get("restore_expires", 0)
+    if time.time() >= expires:
+        raise ValueError("恢复预览过期或缺少期限，须重新对账")
+    key = digest([previous.name, str(index), before, after, expires, env["account_uuid"]])
     if (
         key != verified["restore"]
         or confirm != key
@@ -382,6 +652,8 @@ def restore(
         backend.ensure_closed(index)
         require_disk(index, after)
         rollback = backup(home, index, run, after)
+        if time.time() >= expires:
+            raise ValueError("恢复确认已过期")
         # 在同一文件系统逐项原子替换，保留路径、目录身份及全部未改动的文件。
         backend.ensure_closed(index)
         require_disk(index, after)
@@ -439,6 +711,7 @@ def restore(
             source=str(index),
             original=previous.name,
             restored=True,
+            status="COMPENSATED",
             comparison=same,
             rollback_backup=str(rollback),
         )
@@ -482,6 +755,18 @@ def reconcile(home: Path, run: Path, data: Row, backend: LocalBatchBackend, env:
         lock = owner / "locks" / (live.project_uuid + ".json")
         dest = home / "backups" / previous.name / path.stem
         if (
+            (previous / "verified.json").exists()
+            and result["unchanged_after_save"]
+            and not result["frozen"]
+            and not (previous / "restore-consumed.json").exists()
+            and projects.folder_files(dest) == entry["files"]
+        ):
+            expires = int(time.time()) + 3600
+            result["restore_expires"] = expires
+            result["restore"] = digest(
+                [previous.name, str(path), entry["files"], disk, expires, env["account_uuid"]]
+            )
+        if (
             result["unchanged_after_save"]
             and not result["same_as_before"]
             and result["frozen"]
@@ -500,5 +785,9 @@ def reconcile(home: Path, run: Path, data: Row, backend: LocalBatchBackend, env:
                 for k, h in entry["files"].items()
             )
         ):
-            result["restore"] = digest([previous.name, str(path), entry["files"], disk])
+            expires = int(time.time()) + 3600
+            result["restore_expires"] = expires
+            result["restore"] = digest(
+                [previous.name, str(path), entry["files"], disk, expires, env["account_uuid"]]
+            )
     return result

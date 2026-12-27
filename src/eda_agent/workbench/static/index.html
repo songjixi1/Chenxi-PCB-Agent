@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>晨曦硬件工作台</title>
+    <link rel="icon" type="image/svg+xml" href="mark.svg" />
+    <link rel="stylesheet" href="workbench.css" />
+    <link rel="stylesheet" href="module_tools.css" />
+    <link rel="stylesheet" href="dawn.css" />
+    <link rel="stylesheet" href="route_panel.css" />
+    <link rel="stylesheet" href="power_panel.css" />
+    <link rel="stylesheet" href="territories.css" />
+    <link rel="stylesheet" href="route_compare.css" />
+    <link rel="stylesheet" href="width_editor.css" />
+    <link rel="stylesheet" href="reading.css" />
+    <script src="mechanical.js" defer></script>
+    <script src="risks.js" defer></script>
+    <script src="sheet_labels.js" defer></script>
+    <script src="schematic.js" defer></script>
+    <script src="editor.js" defer></script>
+    <script src="module_tools.js" defer></script>
+    <script src="territories.js" defer></script>
+    <script src="power_panel.js" defer></script>
+    <script src="width_editor.js" defer></script>
+    <script src="route_compare.js" defer></script>
+    <script src="route_panel.js" defer></script>
+    <script src="workbench.js" defer></script>
+  </head>
+  <body>
+    <header>
+      <img class="logo" src="mark.svg" width="36" height="36" alt="" />
+      <h1><span>晨曦</span> 硬件工作台</h1>
+      <span class="divider"></span><span data-i="folder"></span><b id="project">连接本机服务</b>
+      <button class="badge" id="version" title="查看版本历史">共享草稿</button>
+      <span class="grow"></span><span role="status" id="save">读取中</span> <span id="written">仅草稿</span
+      ><button id="compare" class="outline" data-i="compare">版本对比</button>
+      <button type="button" id="copyHandoff" class="primary" data-i="copy"
+        title="复制接续指令">复制接续指令</button>
+      <button id="prefs" data-i="settings" title="显示设置与快捷键"></button>
+    </header>
+    <section class="panel progress">
+      <button id="dawnGuide" type="button" aria-haspopup="dialog" title="晨曦 · 操作指南与显示设置" aria-label="晨曦 · 操作指南与显示设置">
+        <svg class="dawn-sky" viewBox="0 0 272 108" fill="none" aria-hidden="true">
+          <path d="M0 64h74l29-29h62M50 72h35l23-23h48M262 70h-34l-16-16h-39" stroke="#76b4ed" stroke-width="1.35" opacity=".44"/>
+          <g fill="#f9fcff" stroke="#96c9ff" stroke-width="1.5">
+            <circle cx="49" cy="72" r="3"/><circle cx="103" cy="35" r="3"/><circle cx="229" cy="70" r="3"/>
+          </g>
+          <path d="M139 9q1 9 9 9-8 1-9 9-1-8-9-9 8 0 9-9m104 16q1 6 6 6-5 1-6 6-1-5-6-6 5 0 6-6" fill="#efac35"/>
+          <path d="M121 24v7m-3.5-3.5h7m126 16v7m-3.5-3.5h7" stroke="#7db8ff" stroke-width="2"/>
+        </svg>
+        <img src="chenxi.png" alt="" draggable="false" />
+        <span aria-hidden="true">?</span>
+      </button>
+      <nav id="steps" aria-label="任务步骤"></nav>
+      <div class="status">
+        <span data-i="pulse"></span><span id="action">正在读取共享草稿</span>
+        <span id="count" hidden></span>
+        <div id="track" role="progressbar" hidden><div id="bar"></div></div>
+        <span id="time"></span>
+        <button id="refresh" title="从本机重新读取草稿" data-i="refresh"></button>
+      </div>
+    </section>
+    <main>
+      <aside id="left" class="panel">
+        <div class="spread">
+          <h2>工程结构</h2>
+          <button title="收起工程树" id="fold" data-i="up"></button>
+        </div>
+        <label id="searchbar"
+          ><span data-i="search"></span
+          ><input
+            type="search"
+            placeholder="搜索位号或网络"
+            id="search"
+            autocomplete="off"
+            aria-label="搜索位号或网络"
+        /></label>
+        <div id="tree" class="scroll"></div>
+        <div class="bottom">
+          <button id="rules" data-i="book">设计规范</button>
+          <button id="identifyModules" data-i="chip" aria-haspopup="dialog">整板识别</button>
+          <button id="modules" data-i="modules" aria-haspopup="dialog">历史模块</button>
+          <button id="versions" data-i="history">草稿历史</button>
+        </div>
+      </aside>
+      <section class="panel stage">
+        <div class="canvas-nav">
+          <button id="unfold" title="打开工程树" data-i="tree"></button>
+          <div class="switch" id="views">
+            <button id="sch">原理图</button><button id="pcb">PCB</button><button id="three">3D</button>
+          </div>
+          <select id="sheets" title="选择图页" aria-label="选择图页" hidden></select>
+          <button id="powerToggle" class="outline" aria-pressed="false" title="电源域和回流审查" hidden>电源域</button>
+          <span class="grow"></span>
+          <div class="switch controls">
+            <button id="undo" title="撤销草稿修改" data-i="undo"></button>
+            <button id="redo" title="重做草稿修改" data-i="redo"></button>
+            <button id="layers" title="画布图层" data-i="layers"></button>
+            <button id="expand" title="展开画布" data-i="expand"></button>
+          </div>
+        </div>
+        <div id="preview" hidden></div>
+        <div id="viewport">
+          <button id="routeLegend" hidden title="隐藏试布线路">试布预览 · 未写入 <span>×</span></button>
+          <svg xmlns="http://www.w3.org/2000/svg" id="canvas" aria-label="图板编辑区"></svg>
+          <canvas id="mesh" aria-label="原生三维模型预览" hidden></canvas>
+          <div id="reading" hidden>
+            <div id="readHead">
+              <b id="readTitle"></b><select id="readModule" aria-label="按功能阅读"></select>
+              <span id="readStats"></span>
+            </div>
+            <span id="readWarning" hidden>本组有手动移位，导线仍在原图位置，需重新接线并复核</span>
+            <svg id="diagram" xmlns="http://www.w3.org/2000/svg" aria-label="按真实引脚网络重排的原理图"></svg>
+            <div id="readLegend"><span id="readHint"></span><span>接网示意 · 不改变原图</span></div>
+          </div>
+          <div id="tools" class="switch">
+            <button data-tool="select" title="选择 · 空白处拖动框选" data-i="cursor"></button>
+            <button data-tool="pan" title="平移 · 也可使用右键拖动" data-i="hand"></button>
+            <button data-tool="zone" title="划定区域 · 拖出矩形后批注或设为预留区" data-i="zone"></button>
+            <button data-tool="measure" title="测量 · 拖动查看距离" data-i="ruler"></button>
+          </div>
+          <div id="picked" hidden>
+            <b id="pickCount"></b>
+            <button id="lock" title="锁定或解锁选中件（L）" data-i="lock"></button>
+            <button id="rotate" title="旋转 90°（空格）" data-i="rotate"></button>
+            <button id="flip" title="换面（F）" data-i="flip"></button>
+            <button id="annotate" title="批注当前选区（N）" data-i="note">批注</button>
+            <button id="clear" title="清空选区" data-i="close"></button>
+          </div>
+          <div id="pop" class="panel" hidden></div>
+          <span id="caution" hidden></span>
+          <span id="message" role="status" hidden></span>
+        </div>
+        <div class="canvas-foot">
+          <div class="switch" id="schMode" hidden>
+            <button id="readSheet" title="按功能和真实接网重排，可框选批注">整理视图</button>
+            <button id="editSheet" title="查看原生坐标、拖动器件或圈定区域">原图编辑</button>
+          </div>
+          <label id="layerLabel"
+            ><i></i
+            ><select id="surface" aria-label="安装面" title="按器件安装面筛选，保持当前视角">
+              <option value="">全部层</option>
+              <option value="Top">顶层</option>
+              <option value="Bottom">底层</option>
+            </select></label
+          >
+          <button
+            type="button"
+            id="mirrorBoard"
+            class="outline"
+            aria-pressed="false"
+            title="切换正视与背视，仅左右翻转整板视图，保留原板坐标"
+            hidden
+          >
+            <svg class="icon" viewBox="0 0 24 24" stroke="currentColor" fill="none"
+              stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" aria-hidden="true">
+              <path d="M12 2v3m0 4v6m0 4v3M9 5H4Q2 5 2 7v10q0 2 2 2h5M15 5h5q2 0 2 2v10q0 2-2 2h-5" />
+              <circle cx="6.5" cy="9.5" r="1.5" fill="currentColor" stroke="none" />
+              <circle cx="17.5" cy="9.5" r="1.5" />
+            </svg>
+            <span id="mirrorBoardLabel">正视</span>
+          </button>
+          <label>网格<select id="grid" aria-label="网格步长"></select></label>
+          <span id="coords" class="grow"></span>
+          <div class="switch">
+            <button id="minus" data-i="minus" title="缩小"></button><span id="zoom">100%</span>
+            <button id="plus" data-i="plus" title="放大"></button>
+          </div>
+          <button id="fit" title="全图（Home）" class="outline" data-i="fit"></button>
+        </div>
+      </section>
+      <aside class="panel" id="right">
+        <div class="tabs">
+          <button id="current" class="active">当前操作</button><button id="history">操作记录</button>
+        </div>
+        <div id="activity" class="scroll"></div>
+      </aside>
+    </main>
+    <dialog id="modal">
+      <div class="spread">
+        <h2 id="modalTitle"></h2>
+        <button title="关闭" data-i="close" id="close"></button>
+      </div>
+      <div id="modalBody"></div>
+    </dialog>
+  </body>
+</html>

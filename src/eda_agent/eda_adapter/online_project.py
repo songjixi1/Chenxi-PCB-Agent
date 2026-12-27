@@ -17,17 +17,27 @@ from .client import (
     _blank_session,
     _mode,
     _object,
+    _remember_session,
     _scratch,
     _session_id,
     _sessions,
     _value,
     detect,
+    invalidate_sessions,
 )
 from .offline import code_size
 from .schematic import inspect_export
 from .symbols import bind_pins, symbol_roles
 
 Row = dict[str, Any]
+
+
+def _fresh_sessions(client: Client) -> dict[str, dict[str, object]]:
+    """本模块的会话列表来源可被测试或上层替换；不要绕过它直接调用客户端私有缓存。"""
+    invalidate_sessions()
+    return _sessions(client)
+
+
 _INDEX = """
 const env=eda.sys_Environment,P=eda.dmt_Project;
 const owner=(await env.getUserInfo())?.uuid;
@@ -96,7 +106,7 @@ def local_client() -> Client:
 
 @contextmanager
 def _own_project(client: Client, index: Path) -> Iterator[tuple[str, int]]:
-    existing = _sessions(client)
+    existing = _fresh_sessions(client)
 
     def matches(row: dict[str, object]) -> bool:
         return bool(row.get("path")) and Path(str(row["path"])).resolve() == index
@@ -113,20 +123,30 @@ def _own_project(client: Client, index: Path) -> Iterator[tuple[str, int]]:
         or not matches(opened)
         or opened.get("origin", "cli") != "cli"
         or opened.get("headless") is not True
+        or ("status" in opened and opened.get("status") != "alive")
     ):
         raise ValueError("未确认本次打开的新会话")
-    _assert_owner(client, index, sid, render)
+    _remember_session(
+        client,
+        sid,
+        {**opened, "sessionId": sid, "origin": "cli", "status": "alive"},
+    )
+    _assert_owner(client, index, sid, render, fresh=True)
     try:
         yield sid, render
     finally:
-        _assert_owner(client, index, sid, render)
-        _value(client, "session", "close", "--session", sid, "--destroy")
-        if _sessions(client).get(sid, {"status": "closed"}).get("status") != "closed":
-            raise ValueError("独立会话关闭未确认")
+        _assert_owner(client, index, sid, render, fresh=True)
+        closed = _value(client, "session", "close", "--session", sid, "--destroy")
+        if not (isinstance(closed, dict) and closed.get("status") == "closed"):
+            if _fresh_sessions(client).get(sid, {"status": "closed"}).get("status") != "closed":
+                raise ValueError("独立会话关闭未确认")
+        _remember_session(client, sid, {"status": "closed"}, remove=True)
 
 
-def _assert_owner(client: Client, index: Path, sid: str, render: int) -> None:
-    row = _sessions(client).get(sid, {})
+def _assert_owner(
+    client: Client, index: Path, sid: str, render: int, *, fresh: bool = False
+) -> None:
+    row = (_fresh_sessions(client) if fresh else _sessions(client)).get(sid, {})
     if (
         row.get("origin") != "cli"
         or type(row.get("renderId")) is not int

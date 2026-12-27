@@ -1,0 +1,124 @@
+/* 整理视图独立于原图画布。网点留在图框之外，线路下方保持纯白。 */
+#reading {
+  container-type: inline-size;
+  overflow: hidden;
+  background:
+    radial-gradient(#cddff4 0.8px, transparent 1px) center / 18px 18px,
+    linear-gradient(154deg, #f7fbff, #edf6ff 70%, #f4faff);
+  border-color: #c5daf1;
+}
+#reading :is(#readHead, #readLegend) {
+  flex: none;
+  gap: 0.75em;
+  padding: 0.5em 0.9em;
+  color: #526987;
+  background: #fbfdff;
+  border-color: #d7e6f7;
+}
+#reading #readModule {
+  padding: 0.24em 0.6em;
+  border-radius: 0.45em;
+  border-color: #c1d7f1;
+  color: #193f76;
+  font-size: 0.96em;
+  box-shadow: 0 1px 3px #2255920c;
+}
+#reading #readModule:hover {
+  border-color: #74a5e3;
+}
+#reading #readStats {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 0.85em;
+  font-size: 0.83em;
+}
+#readStats b {
+  color: #1d4e85;
+  font-weight: 650;
+}
+#readStats span + span {
+  border-left: 1px solid #cbddf0;
+  padding-left: 0.85em;
+}
+#readLegend #readHint {
+  color: #156b65;
+  min-width: 0;
+}
+#readLegend #readHint.tracing {
+  color: #994b02;
+  font-weight: 600;
+}
+#readLegend span + span {
+  flex: none;
+}
+#reading #readWarning {
+  color: #82400c;
+  background: #fff4dd;
+  border-bottom: 1px solid #f7dfb6;
+}
+#diagram .read-paper > rect {
+  filter: drop-shadow(0 2px 3px #1a4f9020);
+}
+#diagram [data-read-section]:is(:hover, :focus-visible) rect {
+  fill: #e7f1ff;
+  stroke: #619dec;
+}
+#diagram [data-read-section]:is(:hover, :focus-visible) path {
+  stroke: #185cc3;
+}
+#diagram .read-part.chosen > rect:first-of-type,
+#diagram .read-part.marked > rect:first-of-type {
+  vector-effect: non-scaling-stroke;
+}
+#diagram .read-part.chosen:hover > rect:first-of-type {
+  stroke: #1763ea;
+}
+#diagram .read-part.marked:hover > rect:first-of-type {
+  stroke: #c06805;
+}
+#diagram .read-part.chosen.marked > rect:first-of-type {
+  stroke-dasharray: 6 3;
+}
+/* 一组网络可含多段分支。白色跨线间隙不参与高亮，交叉不会被误读为相连。 */
+#diagram .read-net:is(.lit, :hover) path:not(.read-bridge) {
+  stroke: #d36a09;
+  stroke-width: 3;
+}
+#diagram .read-net:is(.lit, :hover) :is(text, circle) {
+  fill: #a84900;
+}
+#diagram .read-net.muted-net:not(:hover) {
+  opacity: 1;
+}
+#diagram .read-net.muted-net:not(:hover) > :not(.read-bridge) {
+  opacity: 0.4;
+}
+#diagram circle.read-pin-lit {
+  stroke: #d36a09;
+  stroke-width: 2;
+}
+@container (max-width: 540px) {
+  #reading :is(#readHead, #readLegend) {
+    gap: 0.4em;
+    padding: 0.38em 0.65em;
+  }
+  #reading #readModule {
+    max-width: 100%;
+  }
+  #reading #readStats {
+    gap: 0.5em;
+    font-size: 0.78em;
+  }
+  #readStats span + span {
+    padding-left: 0.5em;
+  }
+  #readLegend span + span {
+    display: none;
+  }
+}
+@container (max-width: 390px) {
+  #reading #readStats {
+    display: none;
+  }
+}

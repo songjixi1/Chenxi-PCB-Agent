@@ -7,7 +7,7 @@ import json
 import math
 import re
 import unicodedata
-from collections.abc import Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from enum import StrEnum
 from pathlib import Path
 from typing import Any, Literal
@@ -77,11 +77,15 @@ def _normalize(value: str | None) -> str:
     return "".join(unicodedata.normalize("NFKC", value or "").split()).replace("μ", "u")
 
 
-def _nonpolar(part: MinedComponent) -> bool:
+def nonpolar_evidence(
+    device_tags: Iterable[str],
+    attributes: Mapping[str, str],
+    pin_names: Iterable[str | None],
+) -> bool:
     """只有明确的无极性证据才允许交换两端。未知类型按有向器件处理。"""
-    tags = " ".join(part.device_tags).lower()
-    polarity = part.attributes.get("Polarity", part.attributes.get("极性", "")).lower()
-    pins = {(p.name or "").strip().upper() for p in part.pins}
+    tags = " ".join(device_tags).lower()
+    polarity = attributes.get("Polarity", attributes.get("极性", "")).lower()
+    pins = {(name or "").strip().upper() for name in pin_names}
     if (
         polarity in {"polarized", "polar", "有极性", "yes"}
         or pins & {"+", "-", "A", "K", "ANODE", "CATHODE", "POS", "NEG"}
@@ -120,7 +124,9 @@ def equivalence_signature(part: MinedComponent) -> dict[str, Any] | None:
         or not any(nets.values())
     ):
         return None
-    unordered = len(pins) == 2 and _nonpolar(part)
+    unordered = len(pins) == 2 and nonpolar_evidence(
+        part.device_tags, part.attributes, (p.name for p in part.pins)
+    )
     return {
         "footprint_uuid": part.footprint_uuid,
         "normalized_value_or_mpn": value or mpn,

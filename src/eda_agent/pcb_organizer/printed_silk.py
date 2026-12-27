@@ -33,7 +33,30 @@ def shape(p: Any, center: bool = False) -> Any:
         return rotate(rect, p.rotation, use_radians=True)
     if t == "ArcPoly":
         if any(p.arc_centers):
-            raise ValueError("含弧区域尚不支持")
+            poly_pts: list[tuple[float, float]] = []
+            for seg in p.segments:
+                (x1, y1), (x2, y2), arc_info = seg
+                clockwise, center = arc_info
+                if clockwise is None or not isinstance(center, (tuple, list)):
+                    poly_pts.append((float(x1), float(y1)))
+                else:
+                    cx, cy = float(center[0]), float(center[1])
+                    arc_pts = list(
+                        approximate_arc(
+                            cx,
+                            cy,
+                            float(x1),
+                            float(y1),
+                            float(x2),
+                            float(y2),
+                            bool(clockwise),
+                            max_error=0.0005,
+                            clip_max_error=False,
+                        )
+                    )
+                    if arc_pts:
+                        poly_pts.extend(arc_pts[:-1])
+            return Polygon(poly_pts).buffer(0)
         return Polygon(p.outline).buffer(0)
     if t not in ("Arc", "Line"):
         raise ValueError("未支持的制版图元")
@@ -70,6 +93,32 @@ def merge(items: list[tuple[Any, bool]]) -> Any:
     return union_all(dark)
 
 
+def _optional_artwork(layers: dict[str, str], key: str) -> Any:
+    """旧导出可能只含文字和阻焊。缺层保留为未知，不推定铜皮或钢网。"""
+    if key not in layers:
+        return None
+    return merge([(shape(p), p.polarity_dark) for p in primitives(layers[key])])
+
+
+def _regions(geometry: Any) -> list[Row]:
+    return [
+        dict(bounds=g.bounds, area=g.area)
+        for g in getattr(geometry, "geoms", [geometry])
+        if g.area > 0
+    ]
+
+
+def _text_bounds(s: Row) -> tuple[float, float, float, float]:
+    """文字框仅用于认领笔画，按文字所在丝印层和原生锚点计算，返回毫米。"""
+    left, bottom, right, top = silkscreen_world_bbox(
+        s["text"], s["x"], s["y"], s["angle"], s["font_size"], s["stroke_width"], s["origin"]
+    )
+    if s["layer"] == 4:
+        # 底面角度从背视方向读。先按该方向旋转，再绕文字锚点翻转 X，保留板坐标及 Y。
+        left, right = 2 * s["x"] - right, 2 * s["x"] - left
+    return left * 0.0254, bottom * 0.0254, right * 0.0254, top * 0.0254
+
+
 def printed(layers: dict[str, str], board: Row, out: Path) -> Row:
     edges = [shape(p, True) for p in primitives(layers["GKO"])]
     contours = list(polygonize(edges))
@@ -87,23 +136,7 @@ def printed(layers: dict[str, str], board: Row, out: Path) -> Row:
         for n, s in enumerate(board["board_strings"]):
             if s["layer"] == layer and s["text"]:
                 expected["#" + str(n)] = s
-        boxes = {
-            d: box(
-                *(
-                    v * 0.0254
-                    for v in silkscreen_world_bbox(
-                        s["text"],
-                        s["x"],
-                        s["y"],
-                        s["angle"],
-                        s["font_size"],
-                        s["stroke_width"],
-                        s["origin"],
-                    )
-                )
-            )
-            for d, s in expected.items()
-        }
+        boxes = {d: _text_bounds(s) for d, s in expected.items()}
         letters = primitives(layers["text" + silk])
         strokes = Counter(str(p) for p in letters)
         graphics = []
@@ -116,16 +149,22 @@ def printed(layers: dict[str, str], board: Row, out: Path) -> Row:
             raise ValueError("原生文字图层无法与完整丝印对应")
         art = merge(graphics)
         groups = defaultdict(list)
-        candidates = {k: g.bounds for k, g in boxes.items()}
         for p in letters:
             geom = shape(p)
             x, y = geom.centroid.coords[0]
 
-            def distance(d: str, x: float = x, y: float = y, candidates: Row = candidates) -> float:
+            def distance(
+                d: str, x: float = x, y: float = y, candidates: Row = boxes
+            ) -> tuple[float, float]:
                 a, b, c, e = candidates[d]
-                return math.hypot(max(a - x, 0, x - c), max(b - y, 0, y - e))
+                gap = math.hypot(max(a - x, 0, x - c), max(b - y, 0, y - e))
+                # 长位号的保守框可能罩住相邻短位号。框内同距时按归一化中心距判别，避免按遍历顺序抢笔。
+                center = math.hypot(
+                    (2 * x - a - c) / max(c - a, 1e-9), (2 * y - b - e) / max(e - b, 1e-9)
+                )
+                return gap, center
 
-            owner = min(candidates, key=distance)
+            owner = min(boxes, key=distance)
             groups[owner].append((geom, p.polarity_dark))
         ink = {k: merge(v) for k, v in groups.items()}
         overlaps = [
@@ -140,6 +179,12 @@ def printed(layers: dict[str, str], board: Row, out: Path) -> Row:
         )
         from .generic_board import layout_geometry, pad_world_bbox
 
+        # 先求真实制版图形交集。开窗通常大于铜面，钢网也可能缩扩，三项分开计量。
+        intersection = art.intersection(windows)
+        metal = _optional_artwork(layers, silk[:2] + "L")
+        paste = _optional_artwork(layers, silk[:2] + "P")
+        exposed = intersection.intersection(metal) if metal is not None else None
+        exposed_contacts = []
         contact = []
         for part in layout_geometry(board)["components"]:
             for pad in part["pads"]:
@@ -151,12 +196,20 @@ def printed(layers: dict[str, str], board: Row, out: Path) -> Row:
                 area = art.intersection(copper.buffer(0.1)).intersection(windows).area
                 if area > 0:
                     contact.append(dict(des=part["des"], pad=pad["num"], area=round(area, 6)))
+                    # 焊盘包围盒只用于定位。邻近焊盘的归属可能重叠，禁止直接加和。
+                    if exposed is not None and (hit := exposed.intersection(copper).area) > 0:
+                        exposed_contacts.append(dict(des=part["des"], pad=pad["num"], area=hit))
         result["sides"][silk] = dict(
             graphics_contacts=contact,
+            exposed_copper_area_mm2=exposed.area if exposed is not None else None,
+            exposed_copper_contacts=exposed_contacts,
+            exposed_copper_intersections=_regions(exposed) if exposed is not None else [],
+            paste_graphics_area_mm2=art.intersection(paste).area if paste is not None else None,
             visible=len(expected),
             paths=len(letters),
             defects=defects,
-            mask_graphics_area_mm2=art.intersection(windows).area,
+            mask_graphics_area_mm2=intersection.area,
+            intersections=_regions(intersection),
             bounds={k: v.bounds for k, v in ink.items()},
         )
         if not ink:
@@ -182,5 +235,15 @@ def printed(layers: dict[str, str], board: Row, out: Path) -> Row:
             )
         svg.append("</g></svg>")
         (out / (silk + ".svg")).write_text("\n".join(svg), "utf8")
+    # 保留原文字核验口径。任一面存在交集即报风险，两面铜层齐全才能确认无交集。
     result["clear"] = all(not any(s["defects"].values()) for s in result["sides"].values())
+    areas = [s["exposed_copper_area_mm2"] for s in result["sides"].values()]
+    result["exposed_copper_clear"] = (
+        False
+        if any(area is not None and area > 0 for area in areas)
+        else None
+        if None in areas
+        else True
+    )
+    result["graphics_scope"] = "非文字丝印与开窗、开窗内铜面、钢网分别求交。焊盘包围盒仅辅助定位。"
     return result

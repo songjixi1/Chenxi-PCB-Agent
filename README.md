@@ -1,68 +1,91 @@
-# 晨曦 · Chenxi PCB Agent
+<div align="center">
 
-让 AI 读懂原理图，帮你在嘉立创 EDA 专业版里摆好一块未布线的 PCB。你可以指定接口、安装孔和需要保留的区域，先看草案，再决定是否写入工作工程。
+# 星罗引 · Xingluoyin
 
-**[下载 Windows Alpha 安装包](https://github.com/songjixi1/Chenxi-PCB-Agent/releases/download/v0.1.0-alpha.1/eda-hardware-agent.zip)** · [发布说明](https://github.com/songjixi1/Chenxi-PCB-Agent/releases/tag/v0.1.0-alpha.1) · [Skill 操作说明](skill/references/local.md)
+**嘉立创 EDA 专业版的 AI 硬件设计助手**
 
-## 同一块四驱控制板，两种布局
+从原理图找出一组电路，在 PCB 上标出你的要求，再回到嘉立创核对改动。
 
-这块 83 × 63 mm 的板子最初有 82 件器件散在板框外。AI 按 19 个功能分区设计，在两份独立工作工程上分别验证自主布局和四路驱动布局复用。点击图片可查看原尺寸。
+[![Windows 试用版 0.4.15](https://img.shields.io/badge/Windows-0.4.15-1156a4?style=flat-square)](https://github.com/songjixi1/Chenxi-PCB-Agent/releases/tag/v0.4.15)
+[![Python 3.11 和 3.12](https://img.shields.io/badge/Python-3.11%20%7C%203.12-256676?style=flat-square)](docs/quickstart.md)
+[![随包离线案例 4 项](https://img.shields.io/badge/Examples-4%20offline-087869?style=flat-square)](docs/evidence.md)
+[![GPLv3](https://img.shields.io/badge/License-GPLv3-334c72?style=flat-square)](LICENSE)
 
-| A · 自主布局 | B · 复用四路 AT8236 布局 |
+**[▶ 在线看演示](https://songjixi1.github.io/Chenxi-PCB-Agent/)**　·　**[下载 Windows 试用包](https://github.com/songjixi1/Chenxi-PCB-Agent/releases/download/v0.4.15/eda-hardware-agent-0.4.15-windows.zip)**　·　[快速上手](docs/quickstart.md)　·　[实测与局限](docs/evidence.md)　·　[更新记录](CHANGELOG.md)
+
+[<img src="docs/images/cover.jpg" alt="星罗引 · 点击播放晨曦解说的项目预览" width="840">](https://songjixi1.github.io/Chenxi-PCB-Agent/#preview)
+
+[70 秒快速预览](https://songjixi1.github.io/Chenxi-PCB-Agent/#preview)　·　[6 分 55 秒完整演示](https://songjixi1.github.io/Chenxi-PCB-Agent/#full)　·　[57 秒回到嘉立创](https://songjixi1.github.io/Chenxi-PCB-Agent/#eda)　·　[视频与字幕下载](https://github.com/songjixi1/Chenxi-PCB-Agent/releases/download/v0.4.15/xingluoyin-0.4.15-media.zip)
+
+</div>
+
+## 从一条实际需求开始
+
+> “帮我找出左路电机驱动。插座别动，给插头留出空间。先让我看一版。”
+
+**星罗引**把对话、晨曦工作台和嘉立创 EDA 连起来。Agent 读取指定工程的器件、引脚和网络。你可以在原理图上核对连接，在 PCB 上拖动、锁定或批注，再让 Agent 接着改草稿。确定要写回的范围后，回到嘉立创检查实际结果。
+
+| 从旧板找电路 | 在新板上改布局 |
 |:---:|:---:|
-| ![自主布局重开实读图](docs/images/independent.png) | ![四路复用重开实读图](docs/images/reuse.png) |
-| 按当前电路安排供电、采样和接口 | 匹配 20 件器件，保留 15 件相对位姿，微调 5 件 |
+| [![原理图和 PCB 对照核验模块边界](docs/images/module.jpg)](https://songjixi1.github.io/Chenxi-PCB-Agent/#t=75) | [![工作台和嘉立创的同板框位置核对](docs/images/readback.jpg)](https://songjixi1.github.io/Chenxi-PCB-Agent/#t=279) |
+| [01:15 · 左路驱动的内部连线和外部接口](https://songjixi1.github.io/Chenxi-PCB-Agent/#t=75) | [04:39 · 双路电源板写回后重新打开](https://songjixi1.github.io/Chenxi-PCB-Agent/#t=279) |
 
-<details>
-<summary>查看布局前的原始状态</summary>
+| 你想做什么 | 可以怎样用 | 看演示 |
+|---|---|---|
+| 复用历史电路 | 从工程结构选择一组器件，或扫描整板。核对料号和连接边界，再决定是否存入历史库。新项目中直接告诉 Agent 要沿用哪一路。 | [整板识别](https://songjixi1.github.io/Chenxi-PCB-Agent/#t=100) · [跨板复用](https://songjixi1.github.io/Chenxi-PCB-Agent/#t=153) |
+| 整理双面 PCB | 翻到背面框选、拖动或写批注，换回正面复核位置。在三维视图检查接口朝向与插拔空间。 | [双面编辑](https://songjixi1.github.io/Chenxi-PCB-Agent/#t=198) |
+| 换个对话继续 | 从目标工作台复制接续指令。新对话先核对工程、主板和草稿，多个同名工程也能区分。 | [接续与冲突](https://songjixi1.github.io/Chenxi-PCB-Agent/#t=227) |
+| 改电路并核对 | 以双路降压板为例，查看反馈电阻、器件位置和端口文字，保存后独立重开。 | [电源改版](https://songjixi1.github.io/Chenxi-PCB-Agent/#t=256) |
+| 判断布局好不好走线 | 让本地布线器试排，结合关键线路、回流和丝印问题决定是否调整布局。试布结果留在草稿中。 | [全通稿为何没采用](https://songjixi1.github.io/Chenxi-PCB-Agent/#t=313) |
 
-![起点，全部器件在板框外](docs/images/before.png)
+## 选择一种体验方式
 
-</details>
-
-两张结果图来自嘉立创专业版 4.1.128 通过官方 CLI 保存并独立重开后的顶层丝印和开窗图层。两份方案均未使用官方自动布局或自动布线，未带入历史走线、过孔或铺铜。
-
-| 客户端重开核对 | A | B |
-|---|---:|---:|
-| 器件 / 位号与方案不符 | 0 / 0 | 0 / 0 |
-| 越界 / 本体重叠 / 焊盘重叠 | 0 / 0 / 0 | 0 / 0 / 0 |
-| 原理图及 PCB 网表变化 | 无 | 无 |
-| 信号飞线交叉 | 192 | 189 |
-| 左前驱动供电脚至 100 nF 电容焊盘中心距 | 2.259 mm | 4.681 mm |
-
-B 的信号飞线交叉少了 3 处，A 的局部去耦距离更短。两板均未布线，原有 268 条未连接仍在。位号未检出重叠，部分封装图形仍压开窗。四个安装孔缺少 3D 模型，部分手册来源与封装适用性待确认。尚未进行打板、上电或负载验证。
-
-## 安装
-
-准备 Windows、PowerShell 7、Python 3.11 或 3.12、Codex 和已配置半离线模式的嘉立创 EDA 专业版。确保官方命令 `lceda-pro` 在 PATH 中。首次安装需联网下载 Python 依赖。
-
-1. 下载上方的 **eda-hardware-agent.zip**，解压到空目录。在解压目录打开 PowerShell。
-2. 运行下方命令。安装程序会创建独立 Python 环境，遇到同名 Skill 会停止。
-3. 重启 Codex，试试下面的指令。
+1. **只看效果**　打开[在线演示](https://songjixi1.github.io/Chenxi-PCB-Agent/)，或解压[试用包](https://github.com/songjixi1/Chenxi-PCB-Agent/releases/download/v0.4.15/eda-hardware-agent-0.4.15-windows.zip)后双击 `先看效果.html`。不需要模型密钥。
+2. **用示例验证**　在解压目录打开 PowerShell，运行下面的命令。首次联网安装 Python 依赖，随后用随包输入完成四项离线检查。无需打开 EDA 或注册日常 Skill。
 
 ```powershell
-pwsh -NoProfile -File .\install.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\try_examples.ps1
 ```
 
-## 试着这样问
-
-- `$eda-hardware-agent 检查本机嘉立创 CLI 和运行环境，先别创建模块库或修改工程。`
-- `$eda-hardware-agent 读取我指定的未布线工作工程，检索历史模块，固定接口和安装孔，查关键芯片手册，给我看整板布局草案。`
-- `$eda-hardware-agent 把驱动区往电机接口靠近，比较调整前后的去耦距离和丝印冲突，只预览。`
-
-## 使用边界
-
-- 仅在已保存、关闭的本地单主板未布线工作工程上试用。使用独立工作副本，工程目录和同名 `.eprj3` 应位于客户端已登记根目录下一级。暂不支持已布线板、复杂规则区域和通用 ECO。
-- 首次初始化会关联或创建本地「历史模块复用库」。可发现新增图页并询问用途。自动匹配仍依赖已校验的个人布局母版。添加原生 CBB 需要单独确认。
-- 确认具体方案后才写入目标工程。写前备份，写后重开核对。如遇中断，先核实现场再决定是否恢复。运行记录和备份默认保存在用户文档目录的 `EDA-Assistant` 下，请勿公开上传。
-- 上图记录开发版的实机实验。公开 Alpha 精简了开发工具和实验审批入口，尚未在此发行包上连续完成三轮真机写入。请复核手册、机械条件、布线和 DRC 后再决定是否制板。
-
-## 从源码验证
-
-在独立 Python 环境的仓库根目录运行以下命令。文件级测试不需要打开嘉立创客户端。
+3. **接入自己的工程**　准备 Windows、64 位 Python 3.11 或 3.12、嘉立创 EDA 专业版和能执行本机命令的 Agent。以 Codex 为例，在试用包解压目录运行安装命令。
 
 ```powershell
-python -m pip install -e ".[dev]"
-python scripts/check.py
-eda-local --help
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Target codex
 ```
+
+重启 Codex，替换路径和主板名后发送下面的话。
+
+```text
+$eda-hardware-agent
+工程 D:\项目\联调板\联调板.eprj3，主板 Board1。
+打开工作台，帮我找出左路电机驱动，先别改板。
+```
+
+[Agent 和模型要求](docs/quickstart.md) · [其他安装目标与自检](skill/安装与调用.md) · [工作台操作](skill/references/workbench.md) · [随包四例](examples/README.md)
+
+## 看懂实测结果
+
+双路降压板的 25 件器件写回后，重新打开核对了位置、角度和 10 处端口文字。越界从 22 件降到 0 件，仍有 58 条未连接，三处封装图形和露铜区需要复查。该结果只对应这块板的布局阶段。
+
+[对照图、试布取舍与案例来源](docs/evidence.md) · [早期四驱板的两种布局](docs/four-wheel.md)
+
+> **写板前**请确认目标工程、允许修改的范围和必须固定的对象。工作台中的“已暂存”表示本地草稿已保存。若实际保存结果不明，请先只读核对。投板前还需完成布线、原生规则检查和工程复核。
+
+## 开发与反馈
+
+| 入口 | 内容 |
+|---|---|
+| [Skill](skill/SKILL.md) · [参考资料](skill/references) | Agent 如何读取工程、处理批注和核对变更 |
+| [工程接口](src/eda_agent/eda_adapter) · [本机工作台](src/eda_agent/workbench) | 嘉立创的数据读取、画布和交互 |
+| [历史模块](src/eda_agent/historical_assets) · [布局检查](src/eda_agent/pcb_organizer) | 模块匹配、几何计算与布局质量 |
+| [从源码构建](CONTRIBUTING.md) · [报告问题](https://github.com/songjixi1/Chenxi-PCB-Agent/issues/new/choose) | 复现步骤、提交检查和脱敏要求 |
+
+## 许可与署名
+
+感谢嘉立创 EDA 和开源硬件作者，以及 [easyeda-agent](https://github.com/zhoushoujianwork/easyeda-agent)、[lceda-pcb-automation](https://github.com/v0id-byte/lceda-pcb-automation)、[trouting](https://github.com/TommyHolt/trouting) 的贡献者。引用部分的许可与署名见[第三方声明](THIRD_PARTY_NOTICES.md)。
+
+作者为 [songjixi1](https://github.com/songjixi1)。程序代码和 Skill 按 [GNU GPLv3 单一版本](LICENSE) 发布。分发受协议约束的改版时，请按 GPLv3 向接收者提供对应源码。晨曦形象、音色、视频与硬件样本单独说明，详见[授权范围](NOTICE.md)。
+
+**#嘉立创EDA AI生态热身赛** · Agent 赛道 · [目标验收表](docs/evidence.md)
+
+仓库沿用 `Chenxi-PCB-Agent` 地址，项目名为星罗引，工作台与演示解说沿用晨曦。

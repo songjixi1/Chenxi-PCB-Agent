@@ -1,0 +1,383 @@
+/* 模块识别不占用画布和选区。所有交互都在工作台已有对话框内。 */
+#modal:has(#moduleTools) {
+  width: min(1150px, 95vw);
+  max-height: 95dvh;
+}
+#moduleTools {
+  display: grid;
+  gap: 0.85em;
+  min-width: 0;
+  min-height: 0;
+}
+#mtLibrary,
+#mtReview,
+#mtBack,
+#mtPick,
+#mtClear {
+  flex-shrink: 0;
+}
+#mtClear {
+  color: var(--soft);
+  font-size: 0.92em;
+}
+.mt-bar,
+.mt-footer {
+  display: flex;
+  align-items: center;
+  gap: 0.7em;
+  justify-content: space-between;
+}
+.mt-id,
+#mtDetail,
+#mtPaper,
+.mt-choices,
+#mtList {
+  min-width: 0;
+  min-height: 0;
+}
+.mt-id b {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mt-id span,
+.mt-description,
+.mt-context,
+.mt-destinations p,
+#mtDone .mt-bar span {
+  font-size: 0.92em;
+  color: var(--soft);
+}
+.mt-description {
+  margin: 0.25em 0 0.65em;
+}
+.mt-content {
+  display: grid;
+  gap: 1em;
+  grid-template-columns: minmax(222px, 30%) minmax(0, 1fr);
+  height: min(610px, max(250px, 91dvh - 15.5em));
+  border-block: 1px solid var(--line);
+  padding-block: 1em;
+}
+.mt-choices {
+  display: grid;
+  grid-template-rows: auto auto minmax(0, 1fr);
+  gap: 0.5em;
+  border-right: 1px solid var(--line);
+  padding-right: 0.75em;
+}
+.mt-choices .catalog-search {
+  width: 100%;
+}
+#mtList > div {
+  display: grid;
+  grid-template-columns: 1.75em minmax(0, 1fr);
+  align-items: center;
+  border: 1px solid transparent;
+  padding-left: 0.4em;
+  border-radius: 0.6em;
+  margin-bottom: 0.25em;
+}
+#mtList > div:has([aria-pressed="true"]) {
+  border-color: #c4dafa;
+  background: #eef5ff;
+  color: var(--blue);
+}
+#mtList button {
+  text-align: left;
+  display: grid;
+  justify-content: stretch;
+  white-space: normal;
+  padding: 0.58em 0.4em;
+  line-height: 1.5;
+  gap: 0.22em;
+}
+#mtList small {
+  font-weight: 400;
+  font-size: 0.9em;
+  color: var(--soft);
+}
+#mtList em {
+  font-size: 0.8em;
+  color: var(--amber);
+  font-style: normal;
+  margin-left: 0.4em;
+}
+#mtList input {
+  width: 1.18em;
+  height: 1.18em;
+  margin: 0;
+  accent-color: var(--blue);
+  cursor: pointer;
+}
+#mtPick[aria-pressed="true"] {
+  background: var(--pale);
+  border-color: #c9dcff;
+  color: var(--blue);
+}
+#mtDetail {
+  padding-right: 0.35em;
+}
+#mtPaper dl {
+  display: grid;
+  grid-template-columns: 3.3em minmax(0, 1fr);
+  gap: 0.45em;
+  font-size: 0.95em;
+  margin-block: 0.8em;
+}
+#mtPaper dt {
+  color: var(--soft);
+}
+#mtPaper dd {
+  margin: 0;
+}
+.mt-parts {
+  display: flex;
+  gap: 0.4em;
+  flex-wrap: wrap;
+}
+.mt-parts span {
+  background: #f2f6fc;
+  border-radius: 0.4em;
+  padding: 0.15em 0.45em;
+}
+.mt-warn,
+.mt-tip {
+  padding: 0.65em 0.9em;
+  border-radius: 0.5em;
+}
+.mt-warn {
+  background: #fff5e3;
+  color: #804709;
+}
+#mtPaper .mt-warn {
+  margin-bottom: 0.8em;
+}
+.mt-tip {
+  background: #eaf8ef;
+  color: #116737;
+}
+.mt-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.55em;
+  flex-wrap: wrap;
+}
+.mt-card-title {
+  flex-wrap: wrap;
+  margin-bottom: 0.7em;
+}
+#moduleManage.outline:hover:enabled {
+  color: var(--red);
+  border-color: #e5abab;
+  background: #fff2ef;
+}
+#moduleConfirm p {
+  margin-block: 0.35em;
+}
+#moduleConfirmTrash {
+  color: white;
+  background: var(--red);
+}
+#moduleConfirmTrash:hover:enabled {
+  background: #aa2727;
+}
+#moduleNotice,
+#moduleDetail .mt-warn,
+.mt-proposals {
+  margin-bottom: 0.7em;
+  overflow-wrap: anywhere;
+}
+.mt-material-label {
+  color: var(--amber);
+  font-weight: 600;
+}
+.mt-proposals {
+  background: #f1f6ff;
+  border-radius: 0.55em;
+  padding: 0.65em 0.9em;
+}
+.mt-proposals b {
+  color: #154893;
+}
+.mt-proposals > span,
+.mt-proposals p {
+  color: var(--soft);
+  font-size: 0.93em;
+}
+.mt-proposals > span {
+  display: block;
+  margin-top: 0.25em;
+}
+.mt-proposals ul {
+  padding-left: 1.3em;
+  margin-block: 0.4em 0;
+}
+.mt-proposals li + li {
+  margin-top: 0.45em;
+}
+#mtSelection {
+  color: var(--soft);
+}
+#mtNames {
+  max-height: min(44dvh, 500px);
+  border-top: 1px solid var(--line);
+  min-height: 0;
+}
+.mt-entry {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr) auto;
+  align-items: center;
+  gap: 0.25em 1em;
+  padding-block: 0.8em;
+  border-bottom: 1px solid var(--line);
+}
+.mt-entry input {
+  background: #f7faff;
+  border: 1px solid #bcd1ea;
+  border-radius: 0.55em;
+  padding: 0.5em 0.7em;
+}
+.mt-entry small {
+  grid-column: 2/-1;
+  font-size: 0.9em;
+}
+.mt-entry .mt-description {
+  margin: 0;
+}
+.mt-entry .mt-problem {
+  color: var(--amber);
+}
+.mt-entry .mt-pass {
+  color: var(--green);
+}
+.mt-context b {
+  color: var(--ink);
+}
+.mt-destinations {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.8em;
+}
+.mt-destinations > div {
+  display: flex;
+  gap: 0.6em;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: space-between;
+  border: 1px solid var(--line);
+  padding: 0.9em;
+  border-radius: 0.8em;
+  background: #f8fbff;
+}
+.mt-destinations > div:last-child {
+  background: white;
+}
+#mtResults {
+  margin: 0;
+  padding-left: 1.65em;
+  max-height: 41dvh;
+}
+#mtResults li {
+  padding-block: 0.55em;
+  border-bottom: 1px solid var(--line);
+}
+#mtDone {
+  display: grid;
+  gap: 0.8em;
+}
+#mtDone #mtStop {
+  justify-self: start;
+}
+@media (max-width: 740px) {
+  #modal:has(#moduleTools) {
+    padding: 0.8em;
+  }
+  .mt-content {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(132px, 39%) minmax(0, 1fr);
+    height: max(355px, 89dvh - 14.8em);
+    padding-block: 0.55em;
+    gap: 0.6em;
+  }
+  .mt-choices {
+    padding: 0 0 0.45em;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-rows: auto minmax(0, 1fr);
+    border-right: none;
+    border-bottom: 1px solid var(--line);
+  }
+  .mt-choices .mt-bar {
+    gap: 0.3em;
+    font-size: 0.9em;
+  }
+  #mtList {
+    grid-column: 1/-1;
+  }
+  #mtList button {
+    padding: 0.3em;
+  }
+  #mtClear {
+    padding-inline: 0.3em;
+  }
+  .mt-entry {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 0.45em;
+  }
+  .mt-entry > div {
+    grid-column: 1/-1;
+  }
+  .mt-entry input {
+    margin-left: 2px;
+  }
+  .mt-entry small {
+    grid-column: 1/-1;
+  }
+  .mt-destinations {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .mt-destinations > div {
+    padding: 0.6em;
+  }
+  .mt-footer {
+    font-size: 0.94em;
+  }
+}
+@media (max-width: 460px) {
+  #catalog > .inline {
+    gap: 0.4em;
+    font-size: 0.94em;
+  }
+  #catalog > .inline button {
+    gap: 0.28em;
+    padding-inline: 0.52em;
+  }
+  #moduleCount {
+    order: 1;
+  }
+  #moduleHelp {
+    padding: 0.25em 0.5em;
+  }
+  #moduleDetail .mt-actions {
+    gap: 0.3em;
+    font-size: 0.94em;
+  }
+  .mt-choices .mt-bar {
+    gap: 0;
+  }
+  #mtCount {
+    font-size: 0.9em;
+  }
+  #mtList > div {
+    padding: 0.18em 0.3em;
+  }
+  #mtDetail .module-figures {
+    gap: 0.45em;
+  }
+  #mtDetail figure {
+    padding: 0.35em;
+    font-size: 0.95em;
+  }
+}

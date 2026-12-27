@@ -1,0 +1,38 @@
+{
+  "intent": "保留温湿度采集和主机接口，在同一条 3.3 V 总线上增加外接 OLED 的四针接口 J2。",
+  "keep_components": [
+    "C1",
+    "C2",
+    "J1",
+    "R1",
+    "R2",
+    "U1"
+  ],
+  "add_subcircuit": {
+    "name": "3.3 V OLED 扩展口",
+    "power_rail": "3V3",
+    "allowed_host_nets": [
+      "3V3",
+      "GND",
+      "SCL",
+      "SDA"
+    ],
+    "components": [
+      {
+        "designator": "J2",
+        "supplier_part": "C2691448",
+        "mpn": "PZ254V-11-04P",
+        "value": "OLED_I2C",
+        "x_10mil": 190,
+        "y_10mil": 300,
+        "rotation": 0,
+        "pins": {
+          "1": "GND",
+          "2": "3V3",
+          "3": "SCL",
+          "4": "SDA"
+        }
+      }
+    ]
+  }
+}

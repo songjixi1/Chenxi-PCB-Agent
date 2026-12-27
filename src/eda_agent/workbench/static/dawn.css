@@ -1,0 +1,276 @@
+/* 晨曦。装饰只留在画布外，不传递工程或任务状态。 */
+:root {
+  --ink: #172b48;
+  --soft: #556c89;
+  --blue: #185cce;
+  --pale: #e6f1ff;
+  --line: #d6e4f3;
+}
+body {
+  background: radial-gradient(ellipse at 12% 0%, #fff8ed 0, transparent 36%),
+    linear-gradient(130deg,#e8f4ff, #edf3ff 54%, #e3effc);
+}
+header {
+  background: linear-gradient(112deg,#fff8ed,#fff 27%,#f5faff 74%,#fff);
+  box-shadow: 0 2px 12px #365c8c10;
+  border-bottom-color: #fff;
+}
+.logo {
+  flex: none;
+  background: none;
+  box-shadow: 0 3px 9px #154ab82b;
+}
+h1 {font-size: 1.24em;letter-spacing: .02em;}
+h1 span {color: #175fc3;}
+#project {min-width: 0;}
+#version {color: #1854b4;background: #e5f0ff;}
+#save.ok:before {box-shadow: 0 0 0 3px #dff6e9;}
+#compare {background-color: #ffffffbd;border-color: #c0d5ee;color: #23487c;}
+#compare:hover {background-color: var(--pale);}
+button.primary, .switch button.active {
+  background: linear-gradient(120deg,#257df3,#195bdc);
+  box-shadow: inset 0 1px 2px #ffffff36,0 2px 5px #1657c322;
+}
+button.primary:hover:enabled,.switch button.active:hover:enabled {background: #155aca;}
+.panel {
+  background: linear-gradient(140deg,#fff 36%,#f9fcff);
+  border-color: #dae7f6;
+  border-radius: 16px;
+  box-shadow: inset 0 1px 0 #fff,0 3px 12px #244e8810;
+}
+.progress {
+  --art: clamp(105px,14vh,146px);
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  padding: .1em calc(var(--art) + .85em) .25em 1.5vw;
+  background: radial-gradient(ellipse var(--art) 86% at 94% 85%,#ffeabf,transparent),
+    linear-gradient(112deg,#fff 32%,#f9fcff 66%,#deefff);
+}
+#steps {scrollbar-width: thin;scrollbar-color: #bed4f0 transparent;border-bottom-color:#8baedc38;}
+#steps .baseline {color:#395477;background:#eef5fd;}
+#steps .baseline:hover {color:var(--blue);background:#e1eeff;}
+#dawnGuide {
+  position: absolute;
+  z-index: -1;
+  right: 0;
+  bottom: 0;
+  height: 100%;
+  width: var(--art);
+  padding: 0;
+  justify-content: center;
+  align-items: flex-end;
+  background: transparent;
+  outline-offset: -4px;
+}
+#dawnGuide img {
+  position: relative;
+  width: 94%;
+  height: 99%;
+  object-fit: contain;
+  object-position: bottom;
+  filter: drop-shadow(0 2px 3px #1951ac23);
+  transform-origin: 50% 100%;
+}
+#dawnGuide span {
+  position: absolute;
+  right: 10%;
+  bottom: 11%;
+  display: grid;
+  place-items: center;
+  width: 1.52em;
+  height: 1.52em;
+  font-size: .86em;
+  font-weight: bold;
+  color: var(--blue);
+  background: white;
+  border: 1px solid #9ac5ff;
+  border-radius: 50%;
+  box-shadow: 0 2px 4px #21417e22;
+}
+#dawnGuide:is(:hover,:focus-visible) span {background:var(--blue);color:white;}
+.dawn-sky {position:absolute;right:0;bottom:0;height:100%;pointer-events:none;mask-image:linear-gradient(90deg,transparent,#000 60%);}
+.progress:has(.review-list) .dawn-sky {mask-image:linear-gradient(90deg,transparent 39%,#000 60%);}
+@media (prefers-reduced-motion: no-preference) {
+  #dawnGuide img {transition:transform .16s ease-out;}
+  #dawnGuide:is(:hover,:focus-visible) img {transform:scale(1.025) rotate(3deg);}
+}
+.no-dawn #dawnGuide, .no-dawn .guide-tip img {display:none;}
+.no-dawn .progress {padding-right:1.5vw;background:linear-gradient(105deg,white,#f7fbff);}
+
+/* 结构树为器件名和模块名称留出完整一行，多行可用标题和搜索核对。 */
+#left {background:linear-gradient(140deg,white,#f6faff);}
+#searchbar {border-color:#cfdef2;background:#f4f8fe;border-radius:9px;}
+#tree .row {gap:.32em;padding:.35em .22em;}
+#tree .entry {gap:.36em;}
+#tree .entry .icon {color:#41679c;}
+#tree .row:not(.selected):hover {background:#f0f6ff;}
+#tree .branch {padding-left:.36em;margin-left:.65em;}
+#tree .branch .row:before {left:-.4em;width:.4em;}
+#tree .branch .entry .grow {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.4;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+#tree .branch .entry:has(+ small) .icon {display:none;}
+#tree .tree-extract {color:#235eb2;background:#eaf3ff;font-size:.81em;}
+@media (hover:hover) and (pointer:fine) {
+  #tree .branch .row:not(:hover,:focus-within,.selected) .tree-extract {
+    background:transparent;color:#7186a0;
+  }
+}
+#tree .row small {font-variant-numeric:tabular-nums;}
+.bottom {grid-template-columns:repeat(2,minmax(0,1fr));gap:.4em;border-color:var(--line);}
+.bottom button {
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius:.6em;
+  padding: .5em 0;
+  gap: .36em;
+  font-size: .92em;
+  justify-content: center;
+}
+.bottom .icon {color:#2267c5;}
+#viewport {
+  border-radius: 11px;
+  background: radial-gradient(#8abdeb47 .72px, transparent .96px) 0 0/17px 17px,
+    radial-gradient(ellipse at 45% 41%,#173652,#0b2037 84%);
+}
+#tools {border:1px solid white;box-shadow:0 3px 12px #081d3445;}
+#picked {box-shadow:0 4px 12px #081d3429;}
+.tabs {background:linear-gradient(116deg,#f5faff,#fff);border-color:var(--line);}
+.tabs button.active {color:#195ed2;}
+.tabs button.active:after {background:#277ef5;height:3px;border-radius:3px 3px 0 0;}
+.block + .block {border-top-color:var(--line);}
+.block {gap:.5em;padding:.86em 0;grid-template-columns:minmax(0,1fr);}
+.block.quick-note, .block.issue, .block.task-note {
+  padding:.85em;
+  margin:.85em 0;
+  border:1px solid #d0e4ff;
+  border-radius:.9em;
+  background:linear-gradient(115deg,#eff7ff,#f7faff);
+}
+.block.quick-note .lead {align-items:center;gap:.45em;}
+.block.quick-note .lead .icon {color:#2265c4;margin:0;--icon:1.4em;}
+.block.quick-note .sub {margin-left:auto;}
+.block.quick-note p {font-size:.94em;color:#354e6d;}
+#activity .block.quick-note h2 {font-size:1.08em;}
+.block.issue {background:#fffbf3;border-color:#f4dfbb;}
+.block.task-note {background:#fff;}
+.block.focus-card {
+  background:linear-gradient(128deg,#eaf4ff,#f8fbff 84%);
+  padding:.95em;
+  margin:.95em 0;
+  border:1px solid #cbdef7;
+  border-radius:.9em;
+  gap:.6em;
+}
+.focus-card :is(.eyebrow,.focus-refs) {display:flex;align-items:center;gap:.4em;}
+.focus-card .eyebrow {font-size:.88em;font-weight:600;color:#1c5fbb;}
+.focus-refs,#activity .focus-card h2 {font-size:1.16em;line-height:1.45;letter-spacing:.005em;}
+.focus-card p,.focus-card details {font-size:.92em;line-height:1.6;color:#384e6a;}
+.focus-card details p {margin-top:.4em;}
+.focus-card .primary {min-height:2.35em;}
+.focus-card .link {justify-self:center;font-size:.9em;}
+.focus-card .net-tags {display:flex;flex-wrap:wrap;gap:.35em;}
+.net-tags button {
+  color:#834110;background:#fff7e9;border:1px solid #f5ddb8;padding:.1em .45em;
+  font:600 .86em/1.55 Consolas,monospace;border-radius:.45em;
+}
+.net-tags button:is([aria-pressed="true"],:hover,:focus-visible) {background:#155cbf;border-color:#155cbf;color:white;}
+.focus-fold {border-top:1px solid var(--line);font-size:.96em;}
+.focus-fold > summary {padding:.82em .15em;font-weight:600;cursor:pointer;}
+.focus-fold > summary small {font-weight:400;float:right;}
+.focus-fold .block {margin-top:0;}
+.focus-fold .block:first-child {padding-top:0;}
+.focus-fold .distances > .spread {display:none;}
+.focus-card ~ .issue .primary,.focus-fold .issue .primary {
+  background:white;color:#215eb7;border:1px solid #b7d2fa;box-shadow:none;
+}
+.focus-card ~ .issue .primary:hover,.focus-fold .issue .primary:hover {background:#e7f2ff;}
+.block:has(+ .quick-note) {padding-bottom:0;}
+.block.quick-note + .block {border-top:0;padding-top:.1em;}
+.part-info .pins {max-height:min(31vh,24em);overflow:auto;scrollbar-width:thin;}
+.part-info .pins > div:nth-child(odd) {background:#f3f8fe;}
+.metric-mm {color:#1a609d;font-size:.95em;font-weight:600;white-space:nowrap;}
+.distances details {font-size:.95em;}
+summary::marker {color:#6285ae;}
+summary:hover {color:var(--blue);}
+.guide-tip {
+  display:flex;
+  gap:1em;
+  align-items:center;
+  padding:.75em 1em;
+  border:1px solid #d2e5fc;
+  background:linear-gradient(115deg,#fff1d7,#e6f4ff 40%,#f3f8ff);
+  border-radius:1em;
+}
+.guide-tip img {width:6.8em;height:6.8em;object-fit:contain;}
+.guide-tip h3 {color:#1556a6;}
+.guide-text {display:grid;gap:.4em;}
+.guide-text p {color:#385372;margin-bottom:.55em;}
+.guide-keys {display:grid;grid-template-columns:1fr 1fr;gap:.55em;margin:.15em 0 .55em;}
+kbd {display:inline-block;font:600 .9em/1.4 "Segoe UI","Microsoft YaHei",sans-serif;padding:.05em .45em;
+  border:1px solid #c5d9ef;border-bottom-width:2px;border-radius:5px;color:#1e57a3;background:white;}
+.guide-foot, .guide-foot label {display:flex;gap:.5em;align-items:center;cursor:pointer;}
+.guide-foot {justify-content:space-between;border-top:1px solid var(--line);padding-top:.9em;flex-wrap:wrap;}
+#dawnDecor {width:1.17em;height:1.17em;accent-color:var(--blue);}
+
+@media(max-width:1160px) {
+  h1 {font-size:1.08em;}
+  .progress {--art:93px;}
+}
+@media(max-width:900px) {
+  .progress {--art:83px;}
+  .status {gap:.6em;}
+  .review-list {margin-left:.4em;}
+}
+@media(max-width:620px) {
+  header {grid-template-columns:auto minmax(0,1fr) auto auto;grid-template-areas:"project save copy prefs" "version written compare compare";}
+  #prefs {grid-area:prefs;display:inline-flex;padding:0;}
+  #written {font-size:.87em;white-space:normal;line-height:1.35;overflow-wrap:anywhere;}
+  .progress {--art:65px;padding-right:1.5vw;}
+  #dawnGuide {height:60px;top:0;z-index:0;}
+  .dawn-sky {display:none;}
+  :root:not(.no-dawn) #steps {margin-right:var(--art);}
+  #dawnGuide span {right:0;bottom:15%;}
+  #tools {flex-direction:row;left:.45em;top:.45em;}
+  #viewport:has(#tools:not([hidden])) #caution {top:3.85em;}
+  #steps {min-height:60px;max-height:7.3em;flex-wrap:wrap;align-content:center;row-gap:.2em;overflow-y:auto;}
+  #steps .review-list {margin-left:0;flex-wrap:wrap;}
+  #time {display:none;}
+  #refresh {margin-left:auto;}
+  #action {flex:1;}
+  .status:has(#track[hidden]) #action {max-width:100%;}
+  .guide-tip img {width:5.4em;height:5.4em;}
+}
+@media(max-width:380px) {
+  #copyHandoff .icon {display:none;}
+  #version {font-size:.81em;}
+}
+
+
+/* 布线入口与实际试布结果分开。叠加图例始终说明未写入。 */
+#steps .route-launch {
+  border:1px solid #b8d4fa;background:#f1f7ff;color:#145fc4;
+  padding:.3em .8em;min-height:2.1em;gap:.46em;
+}
+#steps .route-launch:hover {background:#deedff;border-color:#80b4fa;}
+#routeLegend {
+  position:absolute;z-index:1;right:9px;bottom:9px;
+  background:#102944ed;border:1px solid #83c6e9;color:#effaff;
+  box-shadow:0 3px 12px #041a3540;font-size:.89em;min-height:2.3em;
+}
+#routeLegend::before {
+  content:"";width:1em;height:1em;border-radius:3px;
+  background:linear-gradient(135deg,#ff927c 50%,#6db6ff 50%);
+}
+#routeLegend:hover {background:#164978;}
+@media(max-width:720px) {
+  #routeLegend {top:6px;bottom:auto;}
+  #steps .route-launch {padding:.24em .55em;}
+}
+
