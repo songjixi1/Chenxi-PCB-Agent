@@ -3,12 +3,11 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="description" content="星罗引把嘉立创 EDA 专业版里的原理图、PCB 和本机 Agent 连起来。观看实机演示，了解历史电路复用、板上批注和写回核对。">
+<meta name="description" content="星罗引以“晨曦·原理图驱动的 PCB 智能模块化设计 Agent”立项。观看原理图模块识别、跨板复用和 PCB 改版演示，了解如何在嘉立创 EDA 专业版中核对改动。#嘉立创EDA AI生态热身赛">
 <meta property="og:title" content="星罗引 · 嘉立创 EDA 智能硬件设计助手">
 <meta property="og:image" content="https://songjixi1.github.io/Chenxi-PCB-Agent/cover.jpg">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 48 48'%3E%3Crect width='48' height='48' rx='12' fill='%230d2655'/%3E%3Cpath d='M24 3Q26 22 45 24Q26 26 24 45Q22 26 3 24Q22 22 24 3' fill='%2377efff'/%3E%3C/svg%3E">
 <title>星罗引 · 嘉立创 EDA 智能硬件设计助手</title>
-<meta name="description" content="观看星罗引的操作演示，从原理图定位电路、复用历史模块、批注布局，到在嘉立创 EDA 专业版中核对写回结果。">
 <style>
 :root{--ink:#102a43;--muted:#526a80;--line:#d9e6ed;--sea:#006d81;--pale:#ebf8f9}
 *{box-sizing:border-box}
@@ -32,6 +31,9 @@ nav{min-height:74px}
 h1,h2,p{margin:0}
 h1{font-size:clamp(28px,3.2vw,44px);line-height:1.32;letter-spacing:.01em}
 .hero p{color:var(--muted);margin-top:11px;font-size:17px}
+.hero .entry{display:flex;flex-wrap:wrap;gap:4px 16px;font-size:14px;line-height:1.6}
+.entry strong{color:var(--sea);font-weight:600;white-space:nowrap}
+.review{display:flex;gap:8px 22px;flex-wrap:wrap;font-size:15px;font-weight:600}
 .tabs{border-bottom:1px solid var(--line);margin-bottom:20px}
 .modes{gap:30px}
 .modes a{display:flex;align-items:baseline;gap:8px;position:relative;color:var(--muted);padding:12px 0;font-weight:600}
@@ -125,6 +127,7 @@ footer{font-size:12px;flex-wrap:wrap;gap:10px}
 </svg>
 <h1>嘉立创 EDA 智能硬件设计助手</h1>
 <p>用一句话找到电机驱动，在板上标出插头要留的空间，再回到嘉立创核对改动。</p>
+<p class="entry"><strong>#嘉立创EDA AI生态热身赛</strong><span>星罗引以“晨曦·原理图驱动的 PCB 智能模块化设计 Agent”立项。</span></p>
 </div>
 <div class="tabs">
 <div class="modes" aria-label="选择演示视频" role="group">
@@ -174,7 +177,7 @@ footer{font-size:12px;flex-wrap:wrap;gap:10px}
 <details><summary>演示素材与验证范围</summary>
 <p>视频结合嘉立创实机录屏、工作台操作、不同阶段的归档案例和隔离草稿回放。对话有节选和重排。左路驱动提取、复位电路入库和 40 件布局复核来自不同案例。双路电源板画面在写回后重新打开工程补录。</p>
 <p>四驱板试布中，全部试通的方案仍有 19 项丝印问题待核，部分关键线路和回流变差，因此保留原草稿。试布没有向原板写入铜线，也未完成原生布线规则检查。数据仅对应片中样本，电源输出仍需硬件实测。</p>
-<a href="https://github.com/songjixi1/Chenxi-PCB-Agent/blob/main/docs/evidence.md">查阅验证记录 ↗</a>
+<div class="review"><a href="https://github.com/songjixi1/Chenxi-PCB-Agent/blob/main/docs/evidence.md">目标验收表 ↗</a><a href="https://github.com/songjixi1/Chenxi-PCB-Agent/blob/main/docs/models/README.md">模型实测记录 ↗</a></div>
 </details>
 </main>
 <footer class="wrap"><span>星罗引 · #嘉立创EDA AI生态热身赛 · <a href="https://github.com/songjixi1/Chenxi-PCB-Agent/blob/main/NOTICE.md">GPLv3 与素材署名</a></span><a href="https://github.com/songjixi1/Chenxi-PCB-Agent">项目源码 ↗</a></footer>
