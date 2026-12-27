@@ -1,0 +1,18 @@
+{
+  "start": "2026-12-27T14:40:18+08:00",
+  "host": "codex-cli 0.180.0-alpha.5.1",
+  "python": "Python 3.11.9",
+  "model": "gpt-6.3-astra",
+  "cmd": "codex exec --ephemeral --no-read-memories --no-subagents --web-search disabled --sandbox read-only --model gpt-6.3-astra --effort medium --json --output-last-message answer.txt -",
+  "end": "2026-12-27T14:41:08+08:00",
+  "exit": 0,
+  "usage": {
+    "input_tokens": 141890,
+    "cached_input_tokens": 126835,
+    "cache_write_input_tokens": 0,
+    "output_tokens": 964,
+    "reasoning_output_tokens": 12
+  },
+  "task_sha256": "77cc01874ee2ab750ef0ff928c991ddbcbc0d61d4914159b81de64e4ea2a4666",
+  "verify_exit": 1
+}

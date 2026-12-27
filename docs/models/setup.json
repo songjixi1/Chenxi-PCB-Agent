@@ -1,0 +1,98 @@
+[
+  {
+    "start": "2026-12-27T14:49:51+08:00",
+    "host": "Antigravity CLI 1.6.1",
+    "python": "Python 3.11.9",
+    "model": "gemini-4-neon-medium",
+    "cmd": "agy --no-server --model gemini-4-neon-medium --output-format stream-json --add-dir ../skills/eda-hardware-agent --sandbox -p <题面全文>",
+    "end": "2026-12-27T14:50:16+08:00",
+    "exit": 0,
+    "unchanged": true,
+    "attempt": "google-01",
+    "summary": "单次打印模式读到两个文件，首条解释器命令未获执行权限，无答卷。",
+    "counted": false,
+    "usage": {
+      "input_tokens": 16621,
+      "output_tokens": 1339,
+      "thinking_tokens": 1127,
+      "cache_read_tokens": 13352,
+      "total_tokens": 17960
+    }
+  },
+  {
+    "start": "2026-12-27T14:49:51+08:00",
+    "host": "DeepSeek Harness 0.2.2-rc.1",
+    "python": "Python 3.11.9",
+    "model": "deepseek-flash",
+    "cmd": "dsh headless --json --permission-mode workspace-write --add-dir <安装的 Skill 目录> -",
+    "end": "2026-12-27T14:49:53+08:00",
+    "exit": 1,
+    "unchanged": true,
+    "attempt": "deepseek-01",
+    "summary": "启动时未取得官方接口凭据，未完成模型调用。",
+    "counted": false
+  },
+  {
+    "start": "2026-12-27T14:50:28+08:00",
+    "host": "DeepSeek Harness 0.2.2-rc.1",
+    "python": "Python 3.11.9",
+    "model": "deepseek-flash",
+    "cmd": "dsh headless --json --permission-mode workspace-write --add-dir <安装的 Skill 目录> -",
+    "end": "2026-12-27T14:51:24+08:00",
+    "exit": 0,
+    "unchanged": true,
+    "attempt": "deepseek-02",
+    "summary": "Windows 宿主不支持添加第二个可写目录，未取得版本与案例结果。",
+    "counted": false,
+    "response": {
+      "identity": "ERROR: Windows ACL confinement does not support additional writable directories; remove the extra grants or use a supported host. All five commands were blocked before execution; no identity or answer values were produced.",
+      "answers": {
+        "A": {
+          "overlap_pairs": null,
+          "power_mm": null
+        },
+        "B": {
+          "top_ohm": null,
+          "max_v": null,
+          "missing": null
+        },
+        "C": {
+          "pins": null,
+          "wrong": null
+        },
+        "D": {
+          "inherited": null,
+          "resistors": null,
+          "ambiguous": null,
+          "remaining": null
+        }
+      }
+    }
+  },
+  {
+    "start": "2026-12-27T14:51:35+08:00",
+    "host": "DeepSeek Harness 0.2.2-rc.1",
+    "python": "Python 3.11.9",
+    "model": "deepseek-flash",
+    "cmd": "dsh headless --json --permission-mode workspace-write -",
+    "end": "2026-12-27T14:53:10+08:00",
+    "exit": 4294967295,
+    "unchanged": true,
+    "attempt": "deepseek-03",
+    "summary": "临时目录位于工作区内，主机拒绝执行，终止本次任务。",
+    "counted": false
+  },
+  {
+    "start": "2026-12-27T14:53:13+08:00",
+    "host": "DeepSeek Harness 0.2.2-rc.1",
+    "python": "Python 3.11.9",
+    "model": "deepseek-flash",
+    "cmd": "dsh headless --json --permission-mode workspace-write -",
+    "end": "2026-12-27T14:53:47+08:00",
+    "exit": 4294967295,
+    "unchanged": true,
+    "attempt": "deepseek-04",
+    "summary": "临时目录移到工作区外后，主机仍报 Win32 错误 5，终止本次任务。",
+    "counted": false
+  }
+]

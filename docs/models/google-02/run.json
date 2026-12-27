@@ -1,0 +1,24 @@
+{
+  "start": "2026-12-27T14:51:50+08:00",
+  "host": "Antigravity CLI 1.6.1",
+  "python": "Python 3.11.9",
+  "model": "gemini-4-neon-medium",
+  "cmd": "agy acp --sandbox --add-dir ../skills/eda-hardware-agent",
+  "client": "Agent Client Protocol",
+  "model_selection": "session/set_model",
+  "selected": true,
+  "stopReason": "end_turn",
+  "end": "2026-12-27T14:53:16+08:00",
+  "exit": 0,
+  "unchanged": true,
+  "usage": {
+    "inputTokens": 19608,
+    "outputTokens": 3063,
+    "cachedReadTokens": 30026,
+    "cachedWriteTokens": 0,
+    "thoughtTokens": 2193,
+    "totalTokens": 52697
+  },
+  "task_sha256": "77cc01874ee2ab750ef0ff928c991ddbcbc0d61d4914159b81de64e4ea2a4666",
+  "verify_exit": 0
+}

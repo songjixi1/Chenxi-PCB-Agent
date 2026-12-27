@@ -1,0 +1,28 @@
+{
+  "identity": {
+    "version": "0.4.15",
+    "code": "2c20d1e7523113516ab8654fc63af407cd1f4399d8c3d85c7d9f36fe473bae6c",
+    "inputs": "ea8c5de3fbbeaa004349274ace716bec7e37b6406c5d8496c189d6c0d3bf5a6f"
+  },
+  "answers": {
+    "A": {
+      "overlap_pairs": [2, 0],
+      "power_mm": 2.159
+    },
+    "B": {
+      "top_ohm": 47000,
+      "max_v": 2.2472,
+      "missing": "C_VS1.2"
+    },
+    "C": {
+      "pins": [17, 21],
+      "wrong": ["J2.3", "J2.4"]
+    },
+    "D": {
+      "inherited": 5,
+      "resistors": ["R32", "R31"],
+      "ambiguous": ["R31", "R99"],
+      "remaining": 4
+    }
+  }
+}

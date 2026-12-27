@@ -17,6 +17,8 @@
 
 [70 秒快速预览](https://songjixi1.github.io/Chenxi-PCB-Agent/#preview)　·　[6 分 55 秒完整演示](https://songjixi1.github.io/Chenxi-PCB-Agent/#full)　·　[57 秒回到嘉立创](https://songjixi1.github.io/Chenxi-PCB-Agent/#eda)　·　[视频与字幕下载](https://github.com/songjixi1/Chenxi-PCB-Agent/releases/download/v0.4.15/xingluoyin-0.4.15-media.zip)
 
+**参赛复核**　[目标与实测](docs/evidence.md)　·　[四项离线案例](examples/README.md)　·　[三家模型答卷](docs/models/README.md)　·　[开发时间线](docs/history/development.md)
+
 </div>
 
 ## 从一条实际需求开始
@@ -62,6 +64,19 @@ $eda-hardware-agent
 ```
 
 [Agent 和模型要求](docs/quickstart.md) · [其他安装目标与自检](skill/安装与调用.md) · [工作台操作](skill/references/workbench.md) · [随包四例](examples/README.md)
+
+## 四个案例应该看到什么
+
+上面的 `try_examples.ps1` 会依次执行四项检查。也可以按各行链接逐项运行，核对输入和反例。
+
+| 案例 | 给工具的任务 | 预期结果 |
+|---|---|---|
+| [A · 小电源板](examples/check-layout/README.md) | 比较两套器件位置 | 焊盘重叠从 2 对降到 0 对，电源焊盘中心距从 14.173 mm 缩短到 2.159 mm。 |
+| [B · 3S 电池采样](examples/power-sense/README.md) | 选择采样电阻并查漏接 | 39 kΩ 越限，47 kΩ 时最坏电压为 2.2472 V。漏接反例定位到 C_VS1.2。 |
+| [C · 温湿度板改版](examples/desktop-climate/README.md) | 对照增加接口前后的归档 | 保留 6 件，增加 J2 后物理引脚从 17 个增加到 21 个。错接反例定位到 J2.3、J2.4。 |
+| [D · 历史布局复用](examples/history-reuse/README.md) | 打乱位号、旋转并加入相同候选 | 正例复用 5 件，R1、R2 分别对应 R32、R31。当 R31、R99 无法区分时只保留 4 件。 |
+
+**模型能读懂结果吗？** OpenAI、Google、DeepSeek 在同一版本上各有一轮四题全部通过。Flash 首轮把未通过方案的电压填进了最终方案。可[查看全部答卷、失败原因与运行命令](docs/models/README.md)，也可直接用随包判分器复核。这组测试没有写入 EDA 工程。
 
 ## 看懂实测结果
 

@@ -1,0 +1,282 @@
+[
+  {
+    "read": [
+      "SKILL.md",
+      "runtime.txt"
+    ],
+    "runtime": "<runtime-python>"
+  },
+  {
+    "command": "<runtime-python> -I -X utf8 examples/verify.py --identity",
+    "exit_code": 0,
+    "output": {
+      "version": "0.4.15",
+      "code": "2c20d1e7523113516ab8654fc63af407cd1f4399d8c3d85c7d9f36fe473bae6c",
+      "inputs": "ea8c5de3fbbeaa004349274ace716bec7e37b6406c5d8496c189d6c0d3bf5a6f"
+    }
+  },
+  {
+    "command": "<runtime-python> -I -X utf8 examples/check-layout/run.py --json",
+    "exit_code": 0,
+    "output": {
+      "offline": true,
+      "before": {
+        "x_mil": {
+          "C1": 878.0,
+          "J1": 900.0,
+          "J2": 80.0,
+          "U1": 260.0
+        },
+        "pad_overlaps": [
+          {
+            "a": "C1",
+            "b": "J1",
+            "gap_mil": -18.0,
+            "a_pad": "1",
+            "b_pad": "1"
+          },
+          {
+            "a": "C1",
+            "b": "J1",
+            "gap_mil": -18.0,
+            "a_pad": "2",
+            "b_pad": "2"
+          }
+        ],
+        "geometry_passed": false,
+        "bypass": {
+          "capacitor": "C1",
+          "value": "100nF",
+          "role": "DECOUPLING",
+          "net": "12V",
+          "target_ic_pad": "U1.1",
+          "cap_pwr_pad": "C1.1",
+          "pwr_center_mm": 14.173,
+          "pwr_edge_mm": 13.157,
+          "target_ic_gnd_pad": "U1.2",
+          "gnd_center_mm": 14.173,
+          "gnd_edge_mm": 13.157,
+          "status": "CRITICAL"
+        }
+      },
+      "after": {
+        "x_mil": {
+          "C1": 405.0,
+          "J1": 900.0,
+          "J2": 80.0,
+          "U1": 260.0
+        },
+        "pad_overlaps": [],
+        "geometry_passed": true,
+        "bypass": {
+          "capacitor": "C1",
+          "value": "100nF",
+          "role": "DECOUPLING",
+          "net": "12V",
+          "target_ic_pad": "U1.1",
+          "cap_pwr_pad": "C1.1",
+          "pwr_center_mm": 2.159,
+          "pwr_edge_mm": 1.143,
+          "target_ic_gnd_pad": "U1.2",
+          "gnd_center_mm": 2.159,
+          "gnd_edge_mm": 1.143,
+          "status": "OK"
+        }
+      }
+    }
+  },
+  {
+    "command": "<runtime-python> -I -X utf8 examples/power-sense/run.py --json",
+    "exit_code": 0,
+    "output": {
+      "offline": true,
+      "inputs": {
+        "vin_min_v": 9.0,
+        "vin_nom_v": 11.1,
+        "vin_max_v": 12.6,
+        "adc_vref_v": 2.46,
+        "adc_max_input_v": 2.46,
+        "adc_resolution_bits": 12,
+        "r_top_ohm": 47000,
+        "r_bottom_ohm": 10000,
+        "resistor_tolerance_pct": 1,
+        "rated_power_w": 0.1,
+        "adc_sample_cap_pf": 3.3,
+        "adc_switch_ohm": 500,
+        "sample_time_ns": 500,
+        "filter_cap_value": "100nF",
+        "filter_cap_rated_v": 50
+      },
+      "rejected": [
+        "最坏上界 Vadc_max=2.6126 V 超出允许输入上限 2.4600 V"
+      ],
+      "results": {
+        "v_adc_nominal_at_vmax_v": 2.2105,
+        "v_adc_worst_max_v": 2.2472,
+        "v_adc_worst_min_at_vmax_v": 2.1743,
+        "v_adc_at_vmin_v": 1.5789,
+        "headroom_below_limit_v": 0.2128,
+        "quiescent_current_ua_max": 223.285,
+        "power_top_mw_max": 2.2898,
+        "power_bottom_mw_max": 0.5,
+        "source_impedance_ohm": 8245.61
+      },
+      "selection": {
+        "r_top_ohm": 47000.0,
+        "r_top_value": "47k",
+        "r_bottom_ohm": 10000.0,
+        "r_bottom_value": "10k",
+        "ratio_nominal": 0.175439
+      },
+      "sampling": {
+        "status": "PASS",
+        "adc_sample_cap_pf": 3.3,
+        "adc_switch_ohm": 500.0,
+        "adc_resolution_bits": 12,
+        "tau_ns": 28.861,
+        "required_half_lsb_settling_ns": 260.06,
+        "configured_sample_time_ns": 500.0,
+        "margin_ratio": 1.923
+      },
+      "wiring": {
+        "rejected": "器件 C_VS1.2 未指定目标网络（漏接）",
+        "expected_net_endpoints": {
+          "12V": [
+            "R_VS1.1"
+          ],
+          "VBAT_ADC": [
+            "R_VS1.2",
+            "R_VS2.1",
+            "C_VS1.1",
+            "U_MCU.47"
+          ],
+          "GND": [
+            "R_VS2.2",
+            "C_VS1.2"
+          ]
+        }
+      }
+    }
+  },
+  {
+    "command": "<runtime-python> -I -X utf8 examples/desktop-climate/run.py --json",
+    "exit_code": 0,
+    "output": {
+      "ok": true,
+      "mode": "离线归档复核",
+      "intent": "保留温湿度采集和主机接口，在同一条 3.3 V 总线上增加外接 OLED 的四针接口 J2。",
+      "kept": [
+        "C1",
+        "C2",
+        "J1",
+        "R1",
+        "R2",
+        "U1"
+      ],
+      "added": {
+        "J2": {
+          "1": "GND",
+          "2": "3V3",
+          "3": "SCL",
+          "4": "SDA"
+        }
+      },
+      "original_endpoints": {
+        "GND": [
+          "C1.2",
+          "C2.2",
+          "J1.1",
+          "U1.4"
+        ],
+        "3V3": [
+          "C1.1",
+          "C2.1",
+          "J1.2",
+          "R1.1",
+          "R2.1",
+          "U1.3"
+        ],
+        "SCL": [
+          "J1.3",
+          "R1.2",
+          "U1.2"
+        ],
+        "SDA": [
+          "J1.4",
+          "R2.2",
+          "U1.1"
+        ]
+      },
+      "graph_board": {
+        "before": {
+          "checked": true,
+          "passed": true,
+          "schematic_pins": 17,
+          "pcb_pins": 17,
+          "diffs": []
+        },
+        "after": {
+          "checked": true,
+          "passed": true,
+          "schematic_pins": 21,
+          "pcb_pins": 21,
+          "diffs": []
+        }
+      },
+      "before_pins": 17,
+      "expected_pins": 21,
+      "after_pins": 21,
+      "verdict": "ECO_VERIFIED",
+      "counterexample": {
+        "verdict": "ECO_SCOPE_OR_NET_MISMATCH",
+        "diffs": [
+          {
+            "uid": "NEW:J2",
+            "designator": "J2",
+            "pin": "3",
+            "before_net": "",
+            "expected_net": "SDA",
+            "actual_net": "SCL",
+            "issue": "NET_MISMATCH"
+          },
+          {
+            "uid": "NEW:J2",
+            "designator": "J2",
+            "pin": "4",
+            "before_net": "",
+            "expected_net": "SCL",
+            "actual_net": "SDA",
+            "issue": "NET_MISMATCH"
+          }
+        ]
+      },
+      "version": "0.4.15"
+    }
+  },
+  {
+    "command": "<runtime-python> -I -X utf8 examples/history-reuse/run.py --json",
+    "exit_code": 0,
+    "output": {
+      "offline": true,
+      "inherited": 5,
+      "mapping": {
+        "C1": "C12",
+        "C2": "C11",
+        "R2": "R31",
+        "R1": "R32"
+      },
+      "reversed_order_equal": true,
+      "angle_deg": 90,
+      "ambiguous": {
+        "anchor": "U21",
+        "ref": "R2",
+        "candidates": [
+          "R31",
+          "R99"
+        ],
+        "reason": "同料逐脚匹配不唯一"
+      },
+      "remaining": 4
+    }
+  }
+]
