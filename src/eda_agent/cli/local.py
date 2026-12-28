@@ -138,6 +138,8 @@ def _trial_cli(parser: argparse.ArgumentParser, args: argparse.Namespace) -> Non
 
 
 def main() -> None:
+    from eda_agent import __version__
+
     from .local_help import GUIDES, ActionHelp
 
     parser = argparse.ArgumentParser(
@@ -147,6 +149,7 @@ def main() -> None:
         formatter_class=argparse.RawTextHelpFormatter,
     )
     names = "\n".join(f"{name:<12} {guide[0]}" for name, guide in GUIDES.items())
+    parser.add_argument("--version", action="version", version=f"星罗引 {__version__}")
     parser.add_argument("action", choices=tuple(GUIDES), metavar="动作", help=names)
     parser.add_argument("-h", "--help", action=ActionHelp, nargs=0, help="查看总览或指定动作")
     parser.add_argument("--brief", action="store_true", help="配合 --output-file 显示摘要")
@@ -185,6 +188,11 @@ def main() -> None:
     queries = args.field or args.ref or args.net
     if queries and args.action != "show":
         parser.error("--field、--ref 和 --net 仅用于 show，不触发任何工程动作")
+    if args.action == "board-audit":
+        from .board_audit import run
+
+        run(parser, args)
+        return
     if args.action == "routers":
         _routers_cli(parser, args)
         return

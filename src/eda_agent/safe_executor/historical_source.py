@@ -73,6 +73,71 @@ def verified_outline(snapshot: SchematicSnapshot, board: dict[str, Any]) -> bool
         return False
 
 
+def _split_stream(data: bytes) -> bytes:
+    """4.1.128 有时把单份完整导出的末行直接与下一份文档头拼接。"""
+    import re
+
+    # 仅在文档边界补分隔符。记录仍由完整 JSON 解析器和删除标记检查核实。
+    return re.sub(rb'(?:(?<=\})|(?<=[^|]\|\|))\n(?=\{"type":"DOCHEAD"|\Z)', b"|\n", data)
+
+
+def _same_library_records(a: Document, b: Document) -> bool:
+    """仅为分文件的重复库消除客户端标识、保存时间和简单符号的坐标约定差异。"""
+    from decimal import Decimal
+
+    from eda_agent.eda_adapter.cbb_live import _editor_hash
+    from eda_agent.eda_adapter.content import content_hash
+    from eda_agent.eda_adapter.records import Atom
+
+    if sorted(t.content_hash for t in a.tombstones) != sorted(t.content_hash for t in b.tombstones):
+        return False
+
+    def core(d: Document) -> dict[str, object]:
+        info = {
+            k: v
+            for k, v in d.head.data.items()
+            if k not in ("user", "client", "editVersion", "updateTime")
+        }
+        if d.version and len(d.version) in (10, 13) and d.version.isdecimal():
+            info.pop("version", None)
+        return info
+
+    if core(a) != core(b):
+        return False
+
+    def normalized(r: Atom) -> bytes:
+        head, body = json.loads(json.dumps([dict(r.header), dict(r.data)]), parse_float=Decimal)
+        # 若读数曾因浮点转换丢失精度，不放行宽容比对。
+        if content_hash(head, body) != r.content_hash:
+            raise ValueError("库图元无法精确回读")
+        if isinstance(head.get("client"), str):
+            del head["client"]
+        head.pop("firstTicket", None)
+        if (
+            a.kind == "SYMBOL"
+            and r.kind in {"CANVAS", "PIN", "RECT", "ATTR"}
+            and body.get("rotation", 0) in (0, 180)
+            and body.get("yAxisDirection", "down") in ("up", "down")
+        ):
+            down = body.pop("yAxisDirection", "down") == "down"
+            for key in ("y", "dotY1", "dotY2", "originY"):
+                value = body.get(key)
+                if down and type(value) in (int, Decimal):
+                    body[key] = value.copy_negate() if type(value) is Decimal else -value
+        return content_hash(head, body)
+
+    ids = {(r.kind, r.local_id): r for r in a.records}
+    if len(ids) != len(a.records) or len(ids) != len(b.records):
+        return False
+    for row in b.records:
+        other = ids.pop((row.kind, row.local_id), None)
+        if other is None or (
+            _editor_hash(row) != _editor_hash(other) and normalized(row) != normalized(other)
+        ):
+            return False
+    return not ids
+
+
 def _merge_document(docs: dict[str, Document], doc: Document, merged: list[str]) -> None:
     """逐图元比较转浮点前的语义摘要，仅忽略行序和编辑器票号等采集字段。"""
     old = docs.get(doc.uuid)
@@ -105,7 +170,11 @@ def _merge_document(docs: dict[str, Document], doc: Document, merged: list[str])
         )
 
     # 多图页可携带同一符号的相同删除记录，不能仅因存在删除历史就判冲突。
-    if doc.kind not in LIBRARY_KINDS or old.kind != doc.kind or signature(old) != signature(doc):
+    if (
+        doc.kind not in LIBRARY_KINDS
+        or old.kind != doc.kind
+        or (signature(old) != signature(doc) and not _same_library_records(old, doc))
+    ):
         raise ValueError(f"本地工程重复文档或库资源冲突 {doc.kind} {doc.uuid}")
     merged.append(f"{doc.kind} {doc.uuid}")
 
@@ -136,7 +205,7 @@ def folder_snapshot(path: Path) -> SchematicSnapshot:
         if file.suffix.lower() == ".eprj3":
             manifest = json.loads(data.decode("utf-8-sig"), object_pairs_hook=_unique)
             continue
-        for doc in read_documents(data, exported=True, split_library=True):
+        for doc in read_documents(_split_stream(data), exported=True, split_library=True):
             _merge_document(docs, doc, merged)
     if not isinstance(manifest, dict) or manifest.get("cbb_project"):
         raise ValueError("需要宿主工程归档或本地清单")

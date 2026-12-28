@@ -6,12 +6,12 @@
 
 从原理图找出一组电路，在 PCB 上标出你的要求，再回到嘉立创核对改动。
 
-[![Windows 试用版 0.4.16](https://img.shields.io/badge/Windows-0.4.16-1156a4?style=flat-square)](https://github.com/songjixi1/Chenxi-PCB-Agent/releases/tag/v0.4.16)
+[![Windows 试用版 0.4.17](https://img.shields.io/badge/Windows-0.4.17-1156a4?style=flat-square)](https://github.com/songjixi1/Chenxi-PCB-Agent/releases/tag/v0.4.17)
 [![Python 3.11 和 3.12](https://img.shields.io/badge/Python-3.11%20%7C%203.12-256676?style=flat-square)](docs/quickstart.md)
 [![随包离线案例 4 项](https://img.shields.io/badge/Examples-4%20offline-087869?style=flat-square)](docs/evidence.md)
 [![GPLv3](https://img.shields.io/badge/License-GPLv3-334c72?style=flat-square)](LICENSE)
 
-**[▶ 在线看演示](https://songjixi1.github.io/Chenxi-PCB-Agent/)**　·　**[下载 Windows 试用包](https://github.com/songjixi1/Chenxi-PCB-Agent/releases/download/v0.4.16/eda-hardware-agent-0.4.16-windows.zip)**　·　[快速上手](docs/quickstart.md)　·　[实测与局限](docs/evidence.md)　·　[更新记录](CHANGELOG.md)
+**[▶ 在线看演示](https://songjixi1.github.io/Chenxi-PCB-Agent/)**　·　**[下载 Windows 试用包](https://github.com/songjixi1/Chenxi-PCB-Agent/releases/download/v0.4.17/eda-hardware-agent-0.4.17-windows.zip)**　·　[快速上手](docs/quickstart.md)　·　[实测与局限](docs/evidence.md)　·　[更新记录](CHANGELOG.md)
 
 [<img src="docs/images/cover.jpg" alt="星罗引 · 点击播放晨曦解说的项目预览" width="840">](https://songjixi1.github.io/Chenxi-PCB-Agent/#preview)
 
@@ -21,13 +21,19 @@
 
 </div>
 
+## 六层双轴板怎么复刻
+
+[直接复制两段复刻指令](docs/pm6010-r9.md) · [下载可编辑工程和审图资料](https://github.com/songjixi1/Chenxi-PCB-Agent/releases/download/v0.4.17/PM6010-Dual-G474-R9-review.zip)
+
+用一块 96 × 72 mm 的双轴板检查从历史模块到实际铜面的全过程。可在工作台逐层查看 2,363 条走线，定位独立相线焊盘，追踪六组采样支路，核对制造层。样本含 BOM、封装差异和仿真对照。尚未制作实物或上电，未附固件。
+
 ## 旧板上的电路，怎么搬到下一块板
 
 > “沿用上次的左路电机驱动。先告诉我缺什么料，哪些线要接出去。”
 
 星罗引会先找出对应的分区，列出命中的位号、待补的物料和对外接口。确认来源后，可以让它把一路派生成四路，逐路检查私有信号有没有串接。搜索和预检会保留原工程。
 
-[看三句对话与实板归档对照](docs/history-reuse.md)　·　[下载 0.4.16](https://github.com/songjixi1/Chenxi-PCB-Agent/releases/tag/v0.4.16)
+[看三句对话与实板归档对照](docs/history-reuse.md)　·　[下载 0.4.17](https://github.com/songjixi1/Chenxi-PCB-Agent/releases/tag/v0.4.17)
 
 ## 从一条实际需求开始
 
@@ -50,7 +56,7 @@
 
 ## 选择一种体验方式
 
-1. **只看效果**　打开[在线演示](https://songjixi1.github.io/Chenxi-PCB-Agent/)，或解压[试用包](https://github.com/songjixi1/Chenxi-PCB-Agent/releases/download/v0.4.16/eda-hardware-agent-0.4.16-windows.zip)后双击 `先看效果.html`。不需要模型密钥。
+1. **只看效果**　打开[在线演示](https://songjixi1.github.io/Chenxi-PCB-Agent/)，或解压[试用包](https://github.com/songjixi1/Chenxi-PCB-Agent/releases/download/v0.4.17/eda-hardware-agent-0.4.17-windows.zip)后双击 `先看效果.html`。不需要模型密钥。
 2. **用示例验证**　在解压目录打开 PowerShell，运行下面的命令。首次联网安装 Python 依赖，随后用随包输入完成四项离线检查。无需打开 EDA 或注册日常 Skill。
 
 ```powershell

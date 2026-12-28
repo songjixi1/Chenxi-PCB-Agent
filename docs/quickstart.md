@@ -1,6 +1,6 @@
 # 第一次使用星罗引
 
-[回到首页](../README.md) · [在线演示](https://songjixi1.github.io/Chenxi-PCB-Agent/) · [下载 Windows 试用包](https://github.com/songjixi1/Chenxi-PCB-Agent/releases/download/v0.4.16/eda-hardware-agent-0.4.16-windows.zip)
+[回到首页](../README.md) · [在线演示](https://songjixi1.github.io/Chenxi-PCB-Agent/) · [下载 Windows 试用包](https://github.com/songjixi1/Chenxi-PCB-Agent/releases/download/v0.4.17/eda-hardware-agent-0.4.17-windows.zip)
 
 想把旧板上一组电路带到新板，可以先看[历史模块复用的三句对话](history-reuse.md)。
 
@@ -12,7 +12,7 @@
 | Windows、PowerShell、64 位 Python 3.11 或 3.12 | 跑四个随包案例，首次下载依赖时联网。无需模型、密钥或 EDA 客户端。 |
 | 再加嘉立创 EDA 专业版和本机 Agent | 从对话中打开工作台，在自己的工程上读取、批注和核对。请先确认专业版可打开目标工程，官方 CLI 已配置。 |
 
-下载发行页的 **eda-hardware-agent-0.4.16-windows.zip**，完整解压到新目录。GitHub 自动生成的 Source code 压缩包用于开发。要检查下载文件，可在下载目录运行 `Get-FileHash .\eda-hardware-agent-0.4.16-windows.zip -Algorithm SHA256`，将结果和[公布的摘要](https://github.com/songjixi1/Chenxi-PCB-Agent/releases/download/v0.4.16/SHA256SUMS.txt)比较。
+下载发行页的 **eda-hardware-agent-0.4.17-windows.zip**，完整解压到新目录。GitHub 自动生成的 Source code 压缩包用于开发。要检查下载文件，可在下载目录运行 `Get-FileHash .\eda-hardware-agent-0.4.17-windows.zip -Algorithm SHA256`，将结果和[公布的摘要](https://github.com/songjixi1/Chenxi-PCB-Agent/releases/download/v0.4.17/SHA256SUMS.txt)比较。
 
 ## 不动自己的工程，先跑四例
 

@@ -116,3 +116,7 @@
 3. 临时工作目录读 request.json，写 result.json，均为 UTF-8。程序退出码 0 后校验 schema、id、完成状态和独立几何。输入 schema 为 eda-route-trial/1，id 绑定引擎、预算与板几何，budget 如上。双层适配器接收的 board 采用 Trouting 裸板几何，坐标及尺寸单位 mm，layers 为 Top、Bottom。outline、outline_holes 分别为外环和开槽环列表，holes 为 at、r，pads 为 ref、num、at、net、shapes 和可选 drill_r，shapes 以层名映射多边形环。空网仅作障碍。nets 按网名列 width、clearance、via_d、via_drill。rules 给出 min_track、min_clearance、edge_clearance、hole_clearance、hole_to_hole。可选的 board.priority_groups 为分组网名列表。默认 GND 试铺由宿主负责，适配器不能自行补 GND 走线或过孔。
 4. 输出须原样回传 schema 和 id。paths.tracks 每段包含 a、b（二维 mm）、w、layer、net，paths.vias 为 at、d、drill、net 的双面贯通孔。meta.timeout 必填布尔，可附 stalled、history 和 hot（每行依次为层名、区域中心 x、y、网名、争用次数）。不得省略未连通端点或改变原始规则。输出结果的自报成功不能代替独立连通检查。
 5. 仅旧版显式 `pour` 请求需要进程适配器在可信配置中声明 `"supports_pours":true`。board.pours 为单项数组，net 为原网名，layers 为 Top 和 Bottom，polys 为外环列表，holes 可选并按每个外环列出内环，min_width、clearance 单位为 mm，pad_connection 为 2。该字段是目标区域。board.keepouts 中的贴片焊盘轮廓仅禁过孔，vias 为 true，tracks、pours 均为 false，过孔按铜环外缘避开。输出仅交付路径，禁止夹带 fills、pours、zones 或 copper_shapes。助手独立重建铜面和连通性。
+
+## 功率回路
+
+先读取规则计划中的 `bridge_legs`、`kelvin_pairs` 和 `bridge_warnings`。试布须保护分流电阻两端到各自放大输入网络的路径，负端接地也可能是测量支路。检查同网沿途接触，铺铜后核实两端直接连接与其它同网接点。识别不完整时回到器件引脚与实际焊盘。勿套用普通信号线宽。现有试布器仅支持双层和四层，六层工程可在工作台和 [交付核对](board_audit.md) 做逐层实读。

@@ -57,6 +57,26 @@ def _check_primitive(kind: str, data: Row, footprint: bool) -> None:
     raise ValueError(f"未支持的铜、区域或图元 {kind}（层 {layer}），不能忽略后试布")
 
 
+def _layer_id(kind: str, data: Row) -> int:
+    """层号可只保存在记录头。旧快照仅有正文时仍可读图层，物理堆叠必须有头。"""
+    raw = data.get("_record_id")
+    payload = data.get("layerId")
+    if raw in (None, "") and kind == "LAYER" and type(payload) is int:
+        return payload
+    if not isinstance(raw, str):
+        raise ValueError(f"{kind} 图层记录编号不规范")
+    try:
+        key = json.loads(raw)
+    except (TypeError, ValueError, RecursionError) as exc:
+        raise ValueError(f"{kind} 图层记录编号不规范") from exc
+    if not (isinstance(key, list) and len(key) == 2 and key[0] == kind and type(key[1]) is int):
+        raise ValueError(f"{kind} 图层记录编号不规范")
+    code = key[1]
+    if "layerId" in data and (type(payload) is not int or payload != code):
+        raise ValueError(f"{kind} 图层记录头 {code} 与正文层号冲突")
+    return code
+
+
 def copper_profile(records: Iterable[tuple[str, Row]]) -> Profile:
     """以主板 LAYER.use 核对铜层集合，以 LAYER_PHYS.zIndex 核对物理堆叠顺序。
 
@@ -69,10 +89,8 @@ def copper_profile(records: Iterable[tuple[str, Row]]) -> Profile:
     inner = {"SIGNAL", "PLANE", "INTERNAL", "INNER"}
     for kind, data in records:
         if kind == "LAYER":
-            code = data.get("layerId")
+            code = _layer_id(kind, data)
             role = data.get("layerType")
-            if type(code) is not int:
-                raise ValueError("图层编号缺失或不规范")
             if code not in (1, 2) and not 15 <= code <= 46:
                 if role in inner | {"TOP", "BOTTOM"} and data.get("use"):
                     raise ValueError("发现未识别编号的铜层")
@@ -83,15 +101,7 @@ def copper_profile(records: Iterable[tuple[str, Row]]) -> Profile:
                 raise ValueError("铜层编号与类型不一致")
             types[code] = role if data["use"] else ""
         elif kind == "LAYER_PHYS":
-            try:
-                key = json.loads(data["_record_id"])
-            except (KeyError, TypeError, ValueError) as exc:
-                raise ValueError("缺少物理层记录编号") from exc
-            if not (
-                isinstance(key, list) and len(key) == 2 and key[0] == kind and type(key[1]) is int
-            ):
-                raise ValueError("物理层记录编号不规范")
-            code = key[1]
+            code = _layer_id(kind, data)
             if code not in (1, 2) and not 15 <= code <= 46:
                 continue
             pos = data.get("zIndex")

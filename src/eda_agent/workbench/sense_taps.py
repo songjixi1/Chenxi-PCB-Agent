@@ -12,11 +12,15 @@ Row = dict[str, Any]
 _ADC = re.compile(r"(?:ADC\d*(?:[_-]?(?:IN[PN]?|CH)?\d+)?|A\d+_\d+|AIN\d+)")
 _RES = re.compile(r"(\d+(?:\.\d+)?|\.\d+)\s*(m|µ|μ|u)?(?:Ω|(?i:ohms?)|[rR])")
 _DECIMAL = re.compile(r"(\d*)[Rr](\d+)")
+_RATING = re.compile(
+    r"(?:\s+(?:(?:±|\+/-)?\d+(?:\.\d+)?\s*%|(?:\d+/\d+|\d+(?:\.\d+)?)\s*(?:mW|W)))+$"
+)
 
 
 def _shunt(value: str) -> bool:
     """仅接受有明确单位且不超过 1 Ω 的正值作分流候选，排除短接与兆欧标记。"""
-    text = value.strip()
+    # 只允许数值后的明确功率、容差。禁止前缀匹配把双阻值或“0Ω 跳线”当分流器。
+    text = _RATING.sub("", value.strip())
     if m := _RES.fullmatch(text):
         factor = {None: 1, "m": 1e-3}.get(m[2], 1e-6)
         return 0 < float(m[1]) * factor <= 1
@@ -47,8 +51,11 @@ def sense_taps(pcb: Row, power: Row, settings: Row, widths: list[Row]) -> dict[s
     for part in parts:
         ref = part.get("ref")
         pads = part.get("pads", [])
-        numbers = Counter(str(a.get("pin", "")) for a in pads)
-        if not ref or refs[ref] != 1:
+        numbers: dict[str, set[str]] = defaultdict(set)
+        for a in pads:
+            numbers[str(a.get("pin", ""))].add(str(a.get("net") or ""))
+        seen: set[str] = set()
+        if not ref or refs[ref] != 1 or any(p.get("net_conflict") for p in pads):
             ambiguous.update(a["net"] for a in pads if a.get("net"))
             continue
         for pad in pads:
@@ -56,9 +63,12 @@ def sense_taps(pcb: Row, power: Row, settings: Row, widths: list[Row]) -> dict[s
             if not net:
                 continue
             number = str(pad.get("pin", ""))
-            if not number or numbers[number] != 1:
+            if not number or len(numbers[number]) != 1:
                 ambiguous.add(net)
                 continue
+            if number in seen:
+                continue
+            seen.add(number)
             key = f"{ref}.{number}"
             # 实读时 pin_names 已排除图板不符的脚，不再用封装标签补回。
             raw = names.get(key) if names is not None else pad.get("name")
@@ -72,6 +82,8 @@ def sense_taps(pcb: Row, power: Row, settings: Row, widths: list[Row]) -> dict[s
                 resistors[a].append((ref, b))
                 resistors[b].append((ref, a))
 
+    # 独立相线铜盘是实际负载端，不能把这类分支降为 ADC 细线。
+    ambiguous.update(a["net"] for a in pcb.get("standalone_pads", []) if a.get("net"))
     result = {}
     for net in sorted(roles - reserved - ambiguous):
         if {"current_a", "width_mil", "role"}.intersection(overrides.get(net, {})):

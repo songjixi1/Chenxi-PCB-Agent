@@ -14,8 +14,11 @@ import networkx as nx  # type: ignore[import-untyped]
 from eda_agent.eda_adapter.pcb import read_host_pcb
 from eda_agent.eda_adapter.routing import _finite_float, copper_details, inspect_routing
 from eda_agent.eda_adapter.schematic_organizer import _load_snapshot
+from eda_agent.pcb_organizer.archive_copper import copper_shapes
+from eda_agent.pcb_organizer.copper_links import link_copper
 from eda_agent.pcb_organizer.generic_board import copper_layers, pad_world_bbox, rot_pt
 from eda_agent.pcb_organizer.power_paths import _box_gap
+from eda_agent.pcb_organizer.trial_source import copper_profile, stack_names
 
 from .connector_groups import connector_candidates
 
@@ -46,29 +49,40 @@ def _archive_edges(board: Row, archive: Path, nets: set[str]) -> tuple[dict[str,
         raw = actual.get(part.get("pid"))
         if (
             raw is None
-            or any(not math.isclose(_number(raw[k]), part[k], abs_tol=1e-6) for k in ("x", "y"))
-            or _number(raw.get("angle", raw.get("rotation", 0))) % 360 != part["ang"] % 360
+            # 与 board_ingest 归档读入时的四位小数精度完全一致。
+            or any(round(_number(raw[k]), 4) != part[k] for k in ("x", "y"))
+            or round(_number(raw.get("angle", raw.get("rotation", 0))), 4) % 360
+            != part["ang"] % 360
             or raw.get("layerId") != part.get("layer")
         ):
             raise ValueError("位姿与归档不符，不能沿用旧铜线")
     evidence = inspect_routing(host)
+    profile = copper_profile(
+        (r.kind, dict(r.data, _record_id=r.local_id))
+        for r in doc.records
+        if not r.deleted and r.kind in ("LAYER", "LAYER_PHYS")
+    )
+    layers = {
+        name: code
+        for name, (code, role, _) in zip(stack_names(profile), profile, strict=True)
+        if role in {"TOP", "SIGNAL", "BOTTOM"}
+    }
+    shapes = copper_shapes(doc, set(layers.values()), nets)
     graphs = {net: nx.Graph() for net in nets}
-    for t in evidence.tracks:
-        data = t.data
-        net, layer = data.get("netName"), data.get("layerId")
-        if t.deleted or t.kind != "LINE" or net not in graphs or layer not in (1, 2):
-            continue
-        start = (layer, _number(data["startX"]), _number(data["startY"]))
-        end = (layer, _number(data["endX"]), _number(data["endY"]))
-        width = _number(data["width"])
-        if width > 0:
-            graphs[str(net)].add_edge(start, end, length=math.dist(start, end), width=width)
-    for via in evidence.vias:
-        data = via.data
-        net = data.get("netName")
-        if not via.deleted and data.get("viaType") == "NORMAL" and net in graphs:
-            xy = _number(data["centerX"]), _number(data["centerY"])
-            graphs[str(net)].add_edge((1, *xy), (2, *xy), length=0, via=True)
+    for item in shapes["tracks"]:
+        pts, layer = item["points"], item["code"]
+        graphs[item["net"]].add_edge(
+            (layer, *pts[0]),
+            (layer, *pts[-1]),
+            length=sum(math.dist(a, b) for a, b in pairwise(pts)),
+            width=item["w"],
+        )
+    for via in shapes["vias"]:
+        points = [(code, *via["at"]) for code in layers.values() if code not in via["excluded"]]
+        for i, a in enumerate(points):
+            for b in points[i + 1 :]:
+                graphs[via["net"]].add_edge(a, b, length=0, via=True)
+    link_copper(shapes, _endpoints(board), layers, graphs)
     # 双面同坐标有铜还不足以跨层，原生封装必须明确该孔已金属化。
     plated = {
         (fp.uuid, r.local_id)
@@ -116,20 +130,28 @@ def _endpoints(board: Row) -> list[Row]:
             continue
         at = (p["x"], p["y"], p["ang"])
         for pad in p.get("pads", []):
+            if pad.get("net_conflict"):
+                continue
             if not all(_finite_float(pad.get(k)) is not None for k in ("x", "y")):
                 continue
             dx, dy = rot_pt(pad["x"], pad["y"], at[2])
             x, y = at[0] + dx, at[1] + dy
             box = pad_world_bbox(pad, *at) if pad.get("w") and pad.get("h") else None
             radius = (
-                min(pad["w"], pad["h"]) / 2
-                if box and pad.get("shape") in {"RECT", "ELLIPSE", "ROUND", "OVAL"}
+                min(pad.get("copper_w", pad["w"]), pad.get("copper_h", pad["h"])) / 2
+                if box
+                and not pad.get("special_copper")
+                and pad.get("shape") in {"RECT", "ELLIPSE", "ROUND", "OVAL", "CIRCLE"}
                 else 0
             )
             pads.append(
                 dict(
                     des=p["des"],
                     pin=f"{p['des']}.{pad.get('num')}",
+                    key=(p.get("pid"), pad["id"]) if p.get("pid") and pad.get("id") else None,
+                    drill_radius=max(pad.get("hole_w", 0), pad.get("hole_h", 0)) / 2,
+                    plated=bool(pad.get("through_hole") and pad.get("plated")),
+                    excluded=pad.get("unused_inner_layers", []),
                     net=pad.get("net"),
                     xy=(x, y),
                     box=box,
@@ -137,6 +159,26 @@ def _endpoints(board: Row) -> list[Row]:
                     layers=copper_layers(p, pad),
                 )
             )
+    for terminal in board.get("standalone_pads", []):
+        layer = terminal["layer_id"]
+        if terminal.get("issue") or layer not in (1, 2, 12):
+            continue
+        x, y = terminal["x"], terminal["y"]
+        r = min(terminal["w"], terminal["h"]) / 2
+        pads.append(
+            dict(
+                des=terminal["pin"],
+                pin=terminal["pin"],
+                net=terminal["net"],
+                key=("", terminal["id"]),
+                xy=(x, y),
+                radius=r,
+                box=(x - r, y - r, x + r, y + r),
+                plated=terminal["plated"] and terminal["through"],
+                drill_radius=max(terminal.get("hole_w") or 0, terminal.get("hole_h") or 0) / 2,
+                layers={1: ("Top",), 2: ("Bottom",), 12: ("Top", "Bottom")}[layer],
+            )
+        )
     return pads
 
 
@@ -150,7 +192,13 @@ def _leg(a: Row, b: Row, pads: list[Row], graphs: dict[str, Any]) -> Row:
         trace_status="NOT_PROVEN",
     )
     graph = graphs.get(net)
+    islands = graph.graph.get("islands", {}) if graph is not None else {}
+    if a.get("key") in islands and islands[a["key"]] == islands.get(b.get("key")):
+        report["copper_contact"] = True
+        report["trace_status"] = "COPPER_CHAIN"
     if graph is None or not graph:
+        if report.get("copper_contact"):
+            return report
         report["trace_status"] = "ENDPOINTS_ONLY"
         report["projection_obstacles"] = sorted(
             {
@@ -169,7 +217,8 @@ def _leg(a: Row, b: Row, pads: list[Row], graphs: dict[str, Any]) -> Row:
         return [
             n
             for n in graph
-            if ("Top" if n[0] == 1 else "Bottom") in pin["layers"]
+            if n[0] in (1, 2)
+            and ("Top" if n[0] == 1 else "Bottom") in pin["layers"]
             and math.dist(pin["xy"], n[1:]) <= pin["radius"]
         ]
 
@@ -293,11 +342,11 @@ def audit_return_paths(board: Row, archive: Path | None = None) -> Row:
             "正负脚按实接网列示。输入输出方向、插头视角、防反插及保护效果未知，须核母座、线束和器件手册"
         )
         if any(
-            not b["ground"] or b["ground"]["trace_status"] != "TRACE_CHAIN"
+            not b["ground"] or b["ground"]["trace_status"] not in ("TRACE_CHAIN", "COPPER_CHAIN")
             for domain in domains
             for b in domain["branches"]
         ):
-            warnings.append("部分支路无可追溯的同域回流明线，需复核实际地铜、跨层孔及分割区")
+            warnings.append("部分支路无可追溯的同域回流铜形，需复核实际地铜、跨层孔及分割区")
     if bridges:
         warnings.append(
             "桥式电机两根输出互为负载路径，编码器地不是电机回线；换流、续流状态须按驱动手册确认"
@@ -310,8 +359,9 @@ def audit_return_paths(board: Row, archive: Path | None = None) -> Row:
         if branch[key]
     ] + [leg for pair in bridges for leg in pair["legs"]]
     traced = [leg for leg in legs if leg["trace_status"] == "TRACE_CHAIN"]
+    contacts = [leg for leg in legs if leg.get("copper_contact")]
     # 一段悬空铜线或一个孤立过孔不能证明两端之间存在明线链。
-    if nets and not traced:
+    if nets and not traced and not contacts:
         warnings.append("未证实端点间明线链。直距与投影仅用于布局评估，不代表实走线或布通")
     ground_traces = [leg for leg in traced if leg["net"] in returns]
     if ground_traces:
@@ -323,8 +373,15 @@ def audit_return_paths(board: Row, archive: Path | None = None) -> Row:
                 "复核地铜并联路径，不能将这条明线视为唯一回流。"
             )
     return dict(
-        status="TRACE_EVIDENCE" if traced else "ENDPOINTS_ONLY" if nets else "NO_ENDPOINTS",
+        status="TRACE_EVIDENCE"
+        if traced
+        else "COPPER_EVIDENCE"
+        if contacts
+        else "ENDPOINTS_ONLY"
+        if nets
+        else "NO_ENDPOINTS",
         traced_leg_count=len(traced),
+        copper_contact_leg_count=len(contacts),
         evaluated_leg_count=len(legs),
         current_capacity="UNKNOWN",
         reference_plane="FILL_EVIDENCE_ONLY" if plane else "UNKNOWN",
@@ -337,5 +394,5 @@ def audit_return_paths(board: Row, archive: Path | None = None) -> Row:
             "对照峰值、堵转与持续电流、铜厚和温升核窄线、换层过孔与接插件。并联保护靠近接口，缩短正负两端。",
             "成对靠近安排供回路径；核对端点间异网占道、地平面分割与绕行，换层时复查邻近回流通道。",
         ],
-        scope="每接口优先展示保护与驱动等前四个分支。距离为焊盘中心直距，投影阻挡为异网焊盘框。线链仅含外层直线、普通和金属化孔，长度不含孔深。未查明不表示断路。填充记录不证明地层连续，未核实完整回流与载流。",
+        scope="每接口优先展示保护与驱动等前四个分支。距离为焊盘中心直距，投影阻挡为异网焊盘框。明线含正片铜层直线、离散圆弧、普通和金属化孔，长度不含孔深。铜面接触按同网几何重叠核对，未计电流分配。未查明不表示断路。未核实完整回流与载流。",
     )

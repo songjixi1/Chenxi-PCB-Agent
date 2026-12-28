@@ -76,7 +76,7 @@ def brief(action: str, result: Row, path: Path) -> Row:
     out: Row = dict(action=action, full_result=str(path))
     keys = (
         "ok run scan cached phase status error reconcile frozen receipt source library target_selected executed "
-        "scope base_revision revision count target_count name page_name mode preserved verified_append "
+        "runtime_version scope base_revision revision count target_count name page_name mode preserved verified_append "
         "module confirmation expires members catalog_position card card_error source_priority "
         "source_library source_members verified_net_aliases missing_material_bindings "
         "copper_free_verified conditions_note warnings blockers conflicts drc questions "
@@ -177,7 +177,7 @@ def brief(action: str, result: Row, path: Path) -> Row:
         out["return_paths"] = _pick(
             paths,
             (
-                "stage status traced_leg_count evaluated_leg_count power_domain_count bridge_pair_count "
+                "stage status traced_leg_count copper_contact_leg_count evaluated_leg_count power_domain_count bridge_pair_count "
                 "current_capacity reference_plane warnings detail"
             ),
         )
@@ -253,7 +253,24 @@ def brief(action: str, result: Row, path: Path) -> Row:
         out["layout_status"] = result["layout_evidence"].get("status")
     if action == "reuse":
         out["pcb_target_poses"] = result.get("pcb_target_poses")
-        out.update(_pick(result, "material_proposals_saved applied_materials"))
+        out.update(
+            _pick(
+                result,
+                "material_proposals_saved applied_materials reuse_constraints_saved constraints_stale",
+            )
+        )
+        for key in ("shared_net_review", "reuse_constraints"):
+            if isinstance(result.get(key), dict):
+                out[key] = {k: _sample(v) for k, v in result[key].items()}
+        checks = [
+            c["constraints"]
+            for c in result.get("channels", [])
+            if isinstance(c, dict) and c.get("constraints")
+        ]
+        if checks:
+            out["channel_checks"] = _sample(
+                [_pick(v, "rail_checks protection_nets verified") for v in checks]
+            )
     out["fields"] = [k for k in result if k not in out and k != "llm_guidance"]
     out["expand"] = (
         "show --input-file <完整回执> --field 字段.子字段（数组从0开始）。摘要未列出的检查不可视为通过。"

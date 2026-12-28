@@ -41,6 +41,14 @@ h1 {
   font-size: 1.37em;
   letter-spacing: 0.04em;
 }
+header h1[data-runtime]::after {
+  content: " v" attr(data-runtime);
+  color: #426486;
+  font-size: 0.61em;
+  font-weight: 550;
+  letter-spacing: 0;
+  white-space: nowrap;
+}
 h2 {
   font-size: 1.21rem;
 }
@@ -1666,4 +1674,3 @@ details .metric {
 .sheet-notes summary { color: #2166be; cursor: pointer; }
 .sheet-notes > div { border-left: 2px solid #85b0ce; margin-top: 9px; padding-left: 9px; }
 .sheet-notes > div p { margin: 2px 0; font-size: 12px; color: #3e5571; }
-

@@ -43,28 +43,44 @@ def _pins(
         for comp in view.get("components", []):
             for pin in comp.get("pads", []):
                 schematic[f"{comp.get('ref')}.{pin.get('pin')}"].append(pin)
-    geometry = _endpoints(dict(components=list(parts.values())))
-    points = {p["pin"]: p for p in geometry}
+    geometry = _endpoints(
+        dict(components=list(parts.values()), standalone_pads=board.get("standalone_pads", []))
+    )
+    points: dict[str, list[Row]] = defaultdict(list)
+    for endpoint in geometry:
+        points[endpoint["pin"]].append(endpoint)
     pads = []
     for ref, comp in parts.items():
-        nums = Counter(str(p.get("num")) for p in comp.get("pads", []))
+        by_number: dict[str, list[Row]] = defaultdict(list)
         for raw in comp.get("pads", []):
-            net, num = raw.get("net"), str(raw.get("num") or "")
+            by_number[str(raw.get("num") or "")].append(raw)
+        for num, physical in by_number.items():
+            nets = {p.get("net") for p in physical}
+            ids = {p.get("id") for p in physical}
+            key = f"{ref}.{num}"
+            if (
+                len(nets) > 1
+                or any(p.get("net_conflict") for p in physical)
+                or (len(physical) > 1 and (len(ids) != len(physical) or not all(ids)))
+            ):
+                warnings.append(f"{key} 同脚铜盘异网或身份不完整，跳过该脚")
+                continue
+            net = next(iter(nets))
             if not net or not num:
                 continue
-            key = f"{ref}.{num}"
             symbol = schematic[key]
             names = {str(p.get("name") or "").strip().upper() for p in symbol}
             stale = any(
                 p.get("connected") is False or (p.get("net") and p["net"].upper() != net.upper())
                 for p in symbol
             )
-            if nums[num] != 1 or stale or len(names) > 1:
+            if stale or len(names) > 1:
                 warnings.append(f"{key} 重号或图板网络不一致，跳过该脚")
                 continue
             pads.append(
                 dict(
-                    points.get(key, {}),
+                    points[key][0] if points[key] else {},
+                    physical=points[key],
                     des=ref,
                     num=num,
                     net=net,
@@ -125,7 +141,7 @@ def _branches(
 ) -> list[Row]:
     def nearest(ref: str, net: str, origin: Row) -> Row | None:
         return min(
-            (p for p in by_ref[ref] if p["net"] == net and "xy" in p),
+            (dict(p, **point) for p in by_ref[ref] if p["net"] == net for point in p["physical"]),
             key=lambda p: (not is_ground_net(p["name"]), math.dist(p["xy"], origin["xy"])),
             default=None,
         )
@@ -152,6 +168,8 @@ def _branches(
         for name, leg in zip(("供电", "回流"), legs, strict=False):
             if leg["trace_status"] == "TRACE_CHAIN":
                 facts.append(f"{name}明线 {leg['line_length_mm']} mm")
+            elif leg["trace_status"] == "COPPER_CHAIN":
+                facts.append(f"{name}归档同网铜形相连")
             else:
                 facts.append(f"{name}直距 {leg['distance_mm']} mm，明线未证实")
         if not returning:
@@ -299,5 +317,17 @@ def power_review(board: Row, source: Path, views: list[Row]) -> Row:
         warnings.append("缺少可核实的供电脚或接口配对，未确认电源域")
     names = {p["pin"]: p["name"] for p in pads if p["name"] and p["name"] != p["num"].upper()}
     return dict(
-        domains=domains, unknown=sorted(parts.keys() - assigned), warnings=warnings, pin_names=names
+        domains=domains,
+        unknown=sorted(parts.keys() - assigned),
+        warnings=warnings,
+        pin_names=names,
+        multi_pads={
+            p["pin"]: [
+                dict(id=point["key"][1], xy=point["xy"])
+                for point in p["physical"]
+                if point.get("key")
+            ]
+            for p in pads
+            if len(p["physical"]) > 1
+        },
     )

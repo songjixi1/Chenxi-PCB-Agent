@@ -741,8 +741,15 @@ def _derive_from_library_page(home: Path, run: Path | None, data: Row) -> Row:
     if not isinstance(candidate, dict):
         raise ValueError("candidate 须为 index 返回的单个候选对象")
     from .catalog_notes import checked_proposals, require_active, update_note
+    from .reuse_constraints import (
+        channel_constraints,
+        checked_constraints,
+        port_mapping,
+        review_mapping,
+        shared_nets,
+    )
 
-    require_active(home, candidate)
+    card_note = require_active(home, candidate)
     if candidate and candidate.get("source_type") not in {
         "EXPLICIT_ARCHIVE",
         "EXPLICIT_PROJECT",
@@ -1026,14 +1033,6 @@ def _derive_from_library_page(home: Path, run: Path | None, data: Row) -> Row:
     if source_poses and anchor_des not in source_poses:
         missing.append(f"锚点 {anchor_des} 缺少对应 PCB 位姿，不用其他器件代替")
 
-    # 识别共享电源/地轨 vs 通道私网/信号端口
-    shared_power_default = {
-        str(n).upper()
-        for n in (
-            data.get("shared_nets")
-            or ["GND", "AGND", "DGND", "PGND", "3V3", "5V", "12V", "24V", "VCC", "VDD", "VBAT"]
-        )
-    }
     material_bindings: dict[str, Row] = dict(data.get("material_bindings") or {})
     save_proposals = data.get("save_material_proposals") is True
     use_proposals = data.get("use_material_proposals") is True
@@ -1052,8 +1051,37 @@ def _derive_from_library_page(home: Path, run: Path | None, data: Row) -> Row:
             candidate.get("material_proposals") if use_proposals else material_bindings,
         )
     channels_input = data.get("channels")
-    if not isinstance(channels_input, list) or not channels_input:
+    if channels_input is None:
         channels_input = [dict(prefix="CH1", origin_x=200.0, origin_y=200.0)]
+    if (
+        not isinstance(channels_input, list)
+        or not channels_input
+        or any(not isinstance(ch, dict) for ch in channels_input)
+    ):
+        raise ValueError("通道须为非空数组，各路映射须为对象")
+    shared_power_default = shared_nets(data, named, len(channels_input) > 1)
+    save_constraints = data.get("save_reuse_constraints") is True
+    recorded = card_note.get("reuse_constraints")
+    if (
+        recorded
+        and card_note.get("constraint_source") != snap.archive_sha256
+        and not save_constraints
+    ):
+        raise ValueError("卡片约束与当前图板来源版本不符，请重新核对")
+    if save_constraints and (
+        run is None
+        or "reuse_constraints" not in data
+        or not data.get("card_id")
+        or candidate.get("candidate_id") != data["card_id"]
+        or set(candidate.get("members", [])) != {p["source_designator"] for p in template_parts}
+    ):
+        raise ValueError("保存约束须按当前库 card_id 选择完整来源并提供 reuse_constraints")
+    constraints: Row = {}
+    if "reuse_constraints" in data or recorded:
+        constraints = checked_constraints(template_parts, data.get("reuse_constraints", recorded))
+        if recorded and constraints != recorded and not save_constraints:
+            raise ValueError("当前派生与卡片已有约束冲突，请先明确修订")
+    targets = data.get("target_rails", {})
 
     # 归一化原理图相对坐标（相对左下角原点）
     min_sx = min(p["x"] for p in template_parts)
@@ -1090,6 +1118,10 @@ def _derive_from_library_page(home: Path, run: Path | None, data: Row) -> Row:
     all_external_ports: set[str] = set()
     all_private_nets: set[str] = set()
     port_evidence: dict[str, Row] = {}
+    board_terminals: dict[str, list[str]] = {}
+    for terminal in actual.get("standalone_pads", []):
+        if terminal.get("net") and terminal.get("id"):
+            board_terminals.setdefault(terminal["net"].upper(), []).append(str(terminal["id"]))
     # 原生母版实例化时，cbb_instantiate 会给带网标的内部线分配这个名称。
     # 旧式直接指定图页也须核对全部端点，不能只凭前缀封闭网络。
     instance_nets = {n for n in named if re.fullmatch(r"PRIVATE_[0-9A-F]{24}", n)}
@@ -1107,7 +1139,7 @@ def _derive_from_library_page(home: Path, run: Path | None, data: Row) -> Row:
                 pcb_key = unnamed_pcb.get(net, net)
                 verified = pcb_net_pins.get(pcb_key) == set(group)
                 kind = "UNRESOLVED"
-                if verified and outside:
+                if verified and (outside or board_terminals.get(pcb_key)):
                     kind = "EXTERNAL"
                 elif verified and len(group) > 1:
                     kind = "INTERNAL"
@@ -1117,6 +1149,8 @@ def _derive_from_library_page(home: Path, run: Path | None, data: Row) -> Row:
                     pin_count=len(group),
                     graph_board_verified=verified,
                 )
+                if pcb_key in board_terminals:
+                    port_evidence[net]["standalone_pads"] = sorted(board_terminals[pcb_key])
                 if net in unnamed_pcb:
                     port_evidence[net]["board_net"] = source_names[pcb_key]
 
@@ -1125,10 +1159,8 @@ def _derive_from_library_page(home: Path, run: Path | None, data: Row) -> Row:
         des_map: dict[str, str] = {
             str(k): str(v) for k, v in (ch.get("designator_map") or {}).items()
         }
-        port_map: dict[str, str] = {
-            str(k).upper(): str(v)
-            for k, v in (ch.get("port_map") or ch.get("net_map") or {}).items()
-        }
+        port_map = port_mapping(ch, named | set(unnamed))
+        resolved_nets: dict[str, str] = {}
         if ch.get("keep_identity") is True:
             if len(channels_input) != 1 or des_map or port_map:
                 raise ValueError("沿用原位号和原网名只适用于单组且不与重映射混用")
@@ -1203,9 +1235,8 @@ def _derive_from_library_page(home: Path, run: Path | None, data: Row) -> Row:
                     else:
                         all_external_ports.add(mapped)
                 elif nu in shared_power_default:
-                    mapped = host_nets_by_upper.get(nu, raw_net)
+                    mapped = host_nets_by_upper.get(nu, source_names.get(nu, raw_net))
                     all_allowed_host_nets.add(mapped)
-                    all_allowed_host_nets.add(raw_net)
                 elif nu in unnamed and (not candidate or port_evidence[nu]["kind"] == "INTERNAL"):
                     if nu not in ch_private_map:
                         ch_priv_idx += 1
@@ -1220,6 +1251,8 @@ def _derive_from_library_page(home: Path, run: Path | None, data: Row) -> Row:
                         all_external_ports.add(mapped)
                     else:
                         ch_unknown.add(mapped)
+                if resolved_nets.setdefault(nu, mapped) != mapped:
+                    raise ValueError(f"{raw_net} 的来源网络大小写不唯一，请核对映射")
                 mapped_pins[pnum] = mapped
 
             derived_components.append(
@@ -1263,7 +1296,9 @@ def _derive_from_library_page(home: Path, run: Path | None, data: Row) -> Row:
             mapped_wnet = ""
             if raw_wnet:
                 wnu = raw_wnet.upper()
-                if wnu in port_map:
+                if wnu in resolved_nets:
+                    mapped_wnet = resolved_nets[wnu]
+                elif wnu in port_map:
                     mapped_wnet = host_nets_by_upper.get(port_map[wnu].upper(), port_map[wnu])
                 elif wnu in ch_private_map:
                     mapped_wnet = ch_private_map[wnu]
@@ -1305,9 +1340,20 @@ def _derive_from_library_page(home: Path, run: Path | None, data: Row) -> Row:
                 private_nets=sorted(ch_private),
                 unresolved_nets=sorted(ch_unknown),
                 port_map=port_map,
+                net_map=resolved_nets,
+                constraints=channel_constraints(
+                    constraints, source_to_target, resolved_nets, targets
+                ),
             )
         )
 
+    mapping_review = review_mapping(
+        channel_summaries,
+        shared_power_default,
+        actual.get("standalone_pads", []),
+        targets,
+        "shared_nets" in data,
+    )
     blueprint_spec = dict(
         name=f"{page_to_board.get(target_sheet.document.uuid) or '历史模块'}({len(channels_input)}路派生)",
         allowed_host_nets=sorted(
@@ -1345,6 +1391,8 @@ def _derive_from_library_page(home: Path, run: Path | None, data: Row) -> Row:
         copied_segments=len(template_wires),
         channel_count=len(channels_input),
         channels=channel_summaries,
+        shared_net_review=mapping_review,
+        reuse_constraints=constraints,
         missing_material_bindings=missing_materials,
         copper_free_verified=True,
         synthesize_blueprint=blueprint_spec,
@@ -1366,11 +1414,24 @@ def _derive_from_library_page(home: Path, run: Path | None, data: Row) -> Row:
     )
     if save_proposals or use_proposals:
         result_lib["applied_materials"] = material_bindings
-    if save_proposals:
-        result_lib["material_proposals_saved"] = False
+    if save_proposals or save_constraints:
+        if save_proposals:
+            result_lib["material_proposals_saved"] = False
+        if save_constraints:
+            result_lib["reuse_constraints_saved"] = False
         if result_lib["ok"] and not missing and result_lib["copper_free_verified"]:
-            update_note(home, candidate["library_id"], data["card_id"], proposals=material_bindings)
-            result_lib["material_proposals_saved"] = True
+            update_note(
+                home,
+                candidate["library_id"],
+                data["card_id"],
+                proposals=material_bindings if save_proposals else None,
+                constraints=constraints if save_constraints else None,
+                source_sha256=snap.archive_sha256,
+            )
+            if save_proposals:
+                result_lib["material_proposals_saved"] = True
+            if save_constraints:
+                result_lib["reuse_constraints_saved"] = True
     if run is not None:
         put(run / "library-reuse-plan.json", result_lib)
     return result_lib
@@ -1378,11 +1439,11 @@ def _derive_from_library_page(home: Path, run: Path | None, data: Row) -> Row:
 
 def derive_reuse_plan(home: Path, run: Path, data: Row) -> Row:
     """T1.4：从单一母版、历史归档或历史库原生图页派生多路可接线实例，验证共享电源与私网隔离且无历史走线铜皮。"""
-    for flag in ("use_material_proposals", "save_material_proposals"):
+    for flag in ("use_material_proposals", "save_material_proposals", "save_reuse_constraints"):
         if flag in data and type(data[flag]) is not bool:
-            raise ValueError("补料开关只接受布尔值")
+            raise ValueError("补料或约束开关只接受布尔值")
         if data.get(flag) and not data.get("card_id"):
-            raise ValueError("保存或采用补料建议请指定当前库 card_id")
+            raise ValueError("保存约束、保存或采用补料建议请指定当前库 card_id")
     if "card_id" in data:
         from .reuse_flow import search_cards
 
@@ -1419,6 +1480,9 @@ def derive_reuse_plan(home: Path, run: Path, data: Row) -> Row:
         or data.get("library_page")
     ):
         return _derive_from_library_page(home, run, data)
+
+    if any(key in data for key in ("reuse_constraints", "target_rails", "save_reuse_constraints")):
+        raise ValueError("逐网约束仅适用于图页和归档卡片，独立母版请核对实例工况")
 
     from eda_agent.eda_adapter.cbb_archive import schematic_pin_connections, verify_pin_groups
 

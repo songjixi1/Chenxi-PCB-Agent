@@ -12,6 +12,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from eda_agent import __version__
+
 from .geometry import Row, read_views
 from .review import metrics, progress, project_pin, route_snapshot
 
@@ -304,6 +306,7 @@ def state(con: sqlite3.Connection, project: Row, revision: int | None = None) ->
         ok=True,
         revision=rev,
         versions=versions,
+        runtime_version=__version__,
         **version_status,
         proposal=proposal,
         progress=nodes,
@@ -505,6 +508,7 @@ def resume(con: sqlite3.Connection, project: Row, args: Row, actor: str) -> Row:
         selected_refs={k: index[k]["ref"] for k in draft["selection"]["ids"] if k in index},
         pcb_index=pose_index(project, draft),
         baseline=project["baseline"],
+        runtime_version=__version__,
         base_revision=rev,
         revision=rev,
         from_revision=since,

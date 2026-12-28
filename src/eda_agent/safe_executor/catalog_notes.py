@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from datetime import UTC, datetime
 from pathlib import Path
@@ -13,6 +14,48 @@ from .local_skill import get, put
 Row = dict[str, Any]
 
 
+def _ratings(value: Any, original: str, ref: str) -> Row:
+    text = {"role", "evidence", "footprint_variant"}
+    numeric = {"voltage_rating_v", "power_rating_w", "tolerance_pct"}
+    if (
+        not isinstance(value, dict)
+        or not {"role", "evidence"} <= value.keys()
+        or value.keys() - text - numeric
+    ):
+        raise ValueError("物料约束须注明用途 role 和证据 evidence")
+    for key, item in value.items():
+        if key in text:
+            if (
+                not isinstance(item, str)
+                or not item.strip()
+                or not item.isprintable()
+                or len(item) > 512
+            ):
+                raise ValueError(f"物料约束 {key} 无效")
+        elif (
+            type(item) not in (float, int)
+            or not math.isfinite(item)
+            or item <= 0
+            or (key == "tolerance_pct" and item > 100)
+        ):
+            raise ValueError(f"物料额定值或精度 {key} 无效")
+    # 只核对原值中独立列出的额定值，不把器件型号、工作电压或端口名当成限值。
+    fields = {
+        "%": "tolerance_pct",
+        "W": "power_rating_w",
+        "mW": "power_rating_w",
+        "V": "voltage_rating_v",
+    }
+    for amount, unit in re.findall(
+        r"(?:^|\s)(?:±|\+/-)?(\d+(?:\.\d+)?)\s*(mW|W|V|%)(?=\s|$)", original
+    ):
+        key = fields[unit]
+        limit = float(amount) / (1000 if unit == "mW" else 1)
+        if key in value and (value[key] > limit if unit == "%" else value[key] < limit):
+            raise ValueError(f"{ref} 补料额定值或精度低于原件标注的 {amount}{unit}")
+    return dict(value)
+
+
 def checked_proposals(parts: list[Row], values: Any) -> Row:
     """只接受原件没有具体料号的位号。建议不能借补料改值、改封装、加器件。"""
     targets = {
@@ -22,16 +65,22 @@ def checked_proposals(parts: list[Row], values: Any) -> Row:
         raise ValueError("补料建议必须与待补位号一一对应，不能覆盖已有物料")
     clean: Row = {}
     for ref, item in values.items():
-        keys = {"supplier_part", "mpn", "value", "package", "note"}
+        keys = {"supplier_part", "mpn", "value", "package", "note", "constraints"}
         if (
             not isinstance(item, dict)
             or set(item) - keys
             or any(
-                not isinstance(v, str) or not v.isprintable() or len(v) > 512 for v in item.values()
+                not isinstance(v, str) or not v.isprintable() or len(v) > 512
+                for k, v in item.items()
+                if k != "constraints"
             )
         ):
             raise ValueError(f"{ref} 补料建议字段无效")
-        spec = {k: v.strip() for k, v in item.items()}
+        spec: Row = {k: v.strip() for k, v in item.items() if k != "constraints"}
+        if "constraints" in item:
+            spec["constraints"] = _ratings(
+                item["constraints"], str(targets[ref].get("value") or ""), ref
+            )
         if not spec.get("mpn") or not re.fullmatch(r"C[1-9][0-9]*", spec.get("supplier_part", "")):
             raise ValueError(f"{ref} 需要具体型号及立创订货号")
         for field in ("value", "package"):
@@ -64,6 +113,7 @@ def read_note(base: Path, library_id: str, key: str) -> Row:
         or data.get("id") != key
         or type(data.get("trashed")) is not bool
         or not isinstance(data.get("material_proposals", {}), dict)
+        or not isinstance(data.get("reuse_constraints", {}), dict)
     ):
         raise ValueError("历史卡片状态与当前库不一致，请核对个人目录")
     return data
@@ -77,6 +127,12 @@ def annotate(base: Path, card: Row) -> Row:
     proposals = note.get("material_proposals")
     if proposals and set(proposals) == set(card.get("missing_materials", [])):
         card["material_proposals"] = proposals
+    if note.get("reuse_constraints"):
+        if note.get("constraint_source") != card.get("source_sha256"):
+            # 单个旧版本约束不能阻断整库检索。派生时仍按实际图板版本校验。
+            card["constraints_stale"] = True
+        else:
+            card["reuse_constraints"] = note["reuse_constraints"]
     return card
 
 
@@ -102,18 +158,20 @@ def visible_index(index: Row, cards: list[Row]) -> tuple[Row, set[str], set[tupl
     )
 
 
-def require_active(home: Path, candidate: Row) -> None:
+def require_active(home: Path, candidate: Row) -> Row:
     """不让删除前保存的检索编号重新选中回收站内容。"""
     key = candidate.get("candidate_id") or candidate.get("id")
     if not isinstance(key, str) or not key.startswith("card-") or not candidate.get("library_id"):
-        return
+        return {}
     from .module_catalog import _root
 
     marker = local_bindings.bound_library(home)
     if marker["library_id"] != candidate["library_id"]:
         raise ValueError("历史库绑定已变化，请重新检索")
-    if read_note(_root(home, marker), marker["library_id"], key).get("trashed"):
+    note = read_note(_root(home, marker), marker["library_id"], key)
+    if note.get("trashed"):
         raise ValueError("该来源已在回收站，请先恢复或重新检索")
+    return note
 
 
 def update_note(
@@ -123,10 +181,12 @@ def update_note(
     *,
     trash: bool | None = None,
     proposals: Row | None = None,
+    constraints: Row | None = None,
+    source_sha256: str | None = None,
 ) -> Row:
     from .module_catalog import _root, list_cards
 
-    if (trash is None) == (proposals is None):
+    if (trash is None) == (proposals is None and constraints is None):
         raise ValueError("每次只允许更新一种卡片状态")
     with local_bindings.selection_lock(home):
         marker = local_bindings.bound_library(home)
@@ -149,10 +209,19 @@ def update_note(
             if note["trashed"] == trash:
                 raise ValueError("该来源状态已变化，请刷新历史模块")
             note["trashed"] = trash
-        else:
+        if proposals is not None:
             if note["trashed"] or not proposals or set(proposals) != set(card["missing_materials"]):
                 raise ValueError("来源或待补位号已变化，未保存补料建议")
             note["material_proposals"] = proposals
+        if constraints is not None:
+            if (
+                note["trashed"]
+                or not constraints
+                or not source_sha256
+                or card.get("source_sha256") != source_sha256
+            ):
+                raise ValueError("历史卡片版本已变化，未保存约束")
+            note.update(reuse_constraints=constraints, constraint_source=source_sha256)
         note["changed_at"] = datetime.now(UTC).isoformat()
         if marker != local_bindings.bound_library(home):
             raise ValueError("绑定库已变化，请重新核对来源")

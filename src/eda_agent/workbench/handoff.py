@@ -12,6 +12,8 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
+from eda_agent import __version__
+
 from .store import dump, edit, latest, resolve, resume
 
 Row = dict[str, Any]
@@ -65,6 +67,7 @@ def instruction(home: Path, project: Row, revision: int, port: int) -> Row:
         "请用 eda-hardware-agent 接续本机工作台。先在 PowerShell 运行下面的读取命令，"
         "只使用校验通过的工程与最新草稿，概述工程、主板、版本、手调和待办。"
         "身份不符、路径失联或读取失败时停止，不要改用当前工程或其他窗口。\n"
+        f"星罗引 {__version__}，板号 {project['pcb_id']}，基线 {project['baseline'][:12]}。"
         f"工作台 http://127.0.0.1:{port}/ 仅供看图，复制时为 v{revision}。"
         "切勿按端口判断工程。仅接续草稿，不包含写入原板或库的授权。\n"
         f"{prefix}& {python} {flags} -X utf8 -m eda_agent.workbench.handoff {options} "
@@ -78,6 +81,7 @@ def instruction(home: Path, project: Row, revision: int, port: int) -> Row:
         ticket=ticket,
         text=text,
         revision=revision,
+        runtime_version=__version__,
         **{k: project[k] for k in ("scope", "source", "board_id", "pcb_id", "baseline")},
     )
 

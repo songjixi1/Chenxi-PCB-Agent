@@ -1016,7 +1016,7 @@ def read_layout_primitives(
         (
             item.kind,
             dict(item.data, _record_id=item.local_id)
-            if doc is host and item.kind in {"LAYER_PHYS", "POURED", "LAYER_FILL"}
+            if doc is host and item.kind in {"LAYER", "LAYER_PHYS", "POURED", "LAYER_FILL"}
             else dict(item.data, _fp_id=doc.uuid, _record_id=item.local_id)
             if doc is not host and item.kind in {"FILL", "PAD"}
             else dict(item.data),

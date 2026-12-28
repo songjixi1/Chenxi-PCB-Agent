@@ -123,7 +123,8 @@ def _project_view(view: Row, geometry: Row) -> None:
 def read_views(source: Path) -> Row:
     snap = _load_snapshot(source)
     b, geometry = _board_view(source)
-    if geometry is not None and b["archive_sha256"] != snap.archive_sha256:
+    mismatched = bool(b.get("archive_sha256") and b["archive_sha256"] != snap.archive_sha256)
+    if geometry is not None and mismatched:
         raise ValueError("读取归档时内容发生变化，请重新载入")
     pcb = next(doc for doc in snap.documents if doc.uuid == b["pcb_doc_uuid"])
     board = str(_meta(pcb).get("board") or "")
@@ -255,6 +256,7 @@ def read_views(source: Path) -> Row:
             net = str(pad.get("net") or "")
             pads.append(
                 dict(
+                    id=pad.get("id"),
                     pin=num,
                     x=x + dx,
                     y=y + dy,
@@ -356,23 +358,54 @@ def read_views(source: Path) -> Row:
                     reason="、".join(b["fixed_overhang"]) + " 的焊盘均在板内，仍需核对机械空间。",
                 )
             )
-    if routed:
-        issues.append(
-            dict(
-                view="pcb",
-                ids=[],
-                text="板上已有布线或铜皮",
-                reason="画布未还原铜层，保留原位，允许批注。",
-            )
-        )
+    from .archive_copper import archive_copper
     from .power_review import power_review
     from .stackup import stackup
 
     layers_info = stackup(source, snapshot=snap)
     views[0]["copper_stack"] = layers_info["layers"]
+    power = power_review(b, source, views)
+    if mismatched:
+        issues.append(
+            dict(
+                view="pcb",
+                ids=[],
+                text="归档摘要变化",
+                reason="未叠加不同版本铜面，请刷新后再核对。",
+            )
+        )
+        for part in parts:
+            part["fixed"] = True
+    elif routed or b.get("standalone_pads"):
+        copper = archive_copper(pcb, b, layers_info, power)
+        views[0]["copper"] = copper
+        views[0]["standalone_pads"] = copper["pads"]
+        if routed:
+            issues.append(
+                dict(
+                    view="pcb",
+                    ids=[],
+                    text="板上已有布线或铜皮",
+                    reason=(
+                        "原位只读，可按物理层查看归档铜形和批注。"
+                        if copper["layers"]
+                        else "铜层未核实，保留原位，允许批注。"
+                    ),
+                )
+            )
+        for key, point in b.get("logical_pins", {}).items():
+            if point["conflict"]:
+                issues.append(
+                    dict(
+                        view="pcb",
+                        ids=[],
+                        text=f"{key} 铜盘连接冲突",
+                        reason="同号焊盘的网络或身份不一致，未合并成逻辑脚。",
+                    )
+                )
     return dict(
         project=source.stem,
-        power=power_review(b, source, views),
+        power=power,
         stackup=layers_info,
         board=board_name,
         board_id=board,

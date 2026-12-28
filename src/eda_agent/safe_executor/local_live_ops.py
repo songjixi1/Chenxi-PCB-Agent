@@ -200,7 +200,7 @@ def execute_script_with_backup_and_reopen(
     - 拒绝向当前绑定历史库执行工作板写入；
     - 写前整目录只读备份至 home/backups/<run>/，失败或结果不明可随时恢复；
     - 若已有同磁盘哈希的基线归档则直接复用（省去一轮写前开关工程）；
-    - 执行完毕关闭原会话后，独立新会话重开并导出 reopened/board.epro2 供三方/网表核对。
+    - 重开后只写待验记录，保留锁，业务核验结束再由 finish_live_write 统一结案。
     """
     import shutil
 
@@ -244,6 +244,17 @@ def execute_script_with_backup_and_reopen(
             dest_before = run / "before" / "board.epro2"
             if reusable_before_archive.resolve() != dest_before.resolve():
                 shutil.copy2(reusable_before_archive, dest_before)
+            source_live = reusable_before_archive.parent / "live.json"
+            if source_live.is_file():
+                saved = get(source_live)
+                if saved.get("project_uuid") not in projects.ids(target) or saved.get(
+                    "account_uuid"
+                ) != env.get("account_uuid"):
+                    raise ValueError("基线快照与指定工程或账号不符，须重新实读")
+                if source_live.resolve() != (dest_before.parent / "live.json").resolve():
+                    shutil.copy2(source_live, dest_before.parent / "live.json")
+                before_component_count = len(saved.get("poses") or [])
+                before_drc = saved.get("drc_summary")
             reused_before = True
         else:
             before_live = snapshot(
@@ -272,12 +283,28 @@ def execute_script_with_backup_and_reopen(
             _preflight_session(c, run, target, session)
             sid, _ = session
             require_disk(target, before_disk)
+            put(
+                run / "native-write.json",
+                dict(
+                    action=action_label,
+                    project=projects.ids(target)[1],
+                    source=str(target),
+                    account=env.get("account_uuid"),
+                    drc_required=include_reopen_drc,
+                ),
+                new=True,
+            )
             (run / "writing").touch(exist_ok=False)
             reply = _object(
                 _value(c, "invoke", "--session", sid, "--code-file", wrapped_js.as_posix())
             )
         put(run / "invoke-reply.json", reply)
-        if not isinstance(reply, dict) or reply.get("ok") is not True:
+        if (
+            not isinstance(reply, dict)
+            or reply.get("ok") is not True
+            or reply.get("rollback")
+            or reply.get("committed") is False
+        ):
             raise ValueError(f"真机脚本执行未确认：{reply}")
 
         # 4.1.128 同会话 SCH_Source 新增后首轮 importChanges 可能遗漏首颗新件信号脚，
@@ -301,13 +328,20 @@ def execute_script_with_backup_and_reopen(
 
         # 独立新会话重开回读，确证落盘与实际图板结果
         reopened_live = snapshot(
-            backend, target, env, run / "reopened", include_drc=include_reopen_drc
+            backend,
+            target,
+            env,
+            run / "reopened",
+            include_drc=include_reopen_drc,
+            retain_incomplete_drc=True,
         )
         if projects.folder_files(target.parent) != after_disk:
             raise ValueError("独立重开回读期间工程磁盘发生变化")
 
         receipt: Row = dict(
-            ok=True,
+            ok=False,
+            status="PENDING_VERIFICATION",
+            project=projects.ids(target)[1],
             action=action_label,
             source=str(target),
             backup_dir=str(backup_dir),
@@ -320,7 +354,7 @@ def execute_script_with_backup_and_reopen(
             reopened_drc=reopened_live.drc_summary,
             invoke_reply=reply,
         )
-        put(run / "verified.json", receipt, new=True)
+        put(run / "pending-verification.json", receipt, new=True)
         return receipt
 
 
@@ -460,7 +494,6 @@ def execute_pcb_placement_and_reopen(
     import math
 
     from eda_agent.historical_assets.project_parser import parse_layout_board
-    from eda_agent.historical_assets.quality_gate import analyze_native_drc
     from eda_agent.pcb_organizer.electrical_layout_audit import audit_electrical_layout
     from eda_agent.pcb_organizer.generic_board import layout_geometry, organize_silkscreen
     from eda_agent.pcb_organizer.initial_layout import audit_initial_layout
@@ -496,6 +529,9 @@ def execute_pcb_placement_and_reopen(
 
         before_archive.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(reusable_before_archive, before_archive)
+        source_live = reusable_before_archive.parent / "live.json"
+        if source_live.is_file():
+            shutil.copy2(source_live, before_archive.parent / "live.json")
         reused_before = True
     else:
         c_pre = client.start_desktop_client()
@@ -803,13 +839,9 @@ def execute_pcb_placement_and_reopen(
         put(run / "reopened-routing-trial.json", reopened_routing_trial)
 
     reopened_live_json = get(run / "reopened" / "live.json")
-    drc_analysis = analyze_native_drc(
-        reopened_live_json.get("drc_details") or {},
-        board=board_after,
-        routing_summary=board_after.get("routing_summary") or {},
-        previous_summary=reopened_live_json.get("drc_summary"),
-    )
-    put(run / "reopened-drc.json", drc_analysis)
+    from .write_verification import evaluate_drc, finish_live_write
+
+    drc_analysis = evaluate_drc(reopened_live_json, board_after, required=True)
 
     mech_report: Row | None = None
     if data.get("check_3d"):
@@ -882,6 +914,8 @@ def execute_pcb_placement_and_reopen(
     native_check = after_reopen(run)
     verified_ok = bool(
         native_check["passed"]
+        and drc_analysis["accepted"]
+        and reopened_audit.get("hard_passed") is True
         and not pose_errors
         and not non_target_drift
         and not net_mismatches
@@ -969,4 +1003,5 @@ def execute_pcb_placement_and_reopen(
         )
         if not out["history_reuse"]["passed"]:
             out["ok"] = False
+    finish_live_write(home, run, out, board=board_after)
     return out

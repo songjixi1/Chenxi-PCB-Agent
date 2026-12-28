@@ -78,7 +78,13 @@ def approve(run: Path, action: str, target: Path, details: str, binding: Row) ->
 
 
 def snapshot(
-    backend: LocalBatchBackend, path: Path, env: Row, out: Path, *, include_drc: bool = True
+    backend: LocalBatchBackend,
+    path: Path,
+    env: Row,
+    out: Path,
+    *,
+    include_drc: bool = True,
+    retain_incomplete_drc: bool = False,
 ) -> Any:
     backend.ensure_closed(path)
     current = folder_snapshot(path)
@@ -98,7 +104,8 @@ def snapshot(
         source=current.archive_sha256,
         include_drc=include_drc,
     )
-    save_snapshot(live, out, require_drc=include_drc)
+    # 写后即使缺少原生明细也要留存现场，交最终验收标为未通过并维持冻结。
+    save_snapshot(live, out, require_drc=include_drc and not retain_incomplete_drc)
     return live
 
 
@@ -414,6 +421,10 @@ def dispatch(home: Path, action: str, data: Row, confirm: str | None) -> Row:
                 or verification["pcb_sync_passed"] is False
             ):
                 out_synth["ok"] = False
+        if "live_execution" in out_synth:
+            from .write_verification import finish_live_write
+
+            finish_live_write(home, run, out_synth)
         put(run / "result.json", out_synth)
         return out_synth
     if action == "schematic":
@@ -491,6 +502,9 @@ def dispatch(home: Path, action: str, data: Row, confirm: str | None) -> Row:
                 rw_out["visual_lint"] = dict(before=lint_before, after=lint_after)
                 if not reopened_eq.get("equivalent"):
                     rw_out["ok"] = False
+                from .write_verification import finish_live_write
+
+                finish_live_write(home, run, rw_out)
             put(run / "result.json", rw_out)
             return rw_out
 
@@ -595,6 +609,9 @@ def dispatch(home: Path, action: str, data: Row, confirm: str | None) -> Row:
             sch_out["title_block_preservation"] = tb_check
             if not reopened_eq.get("equivalent") or not tb_check.get("preserved"):
                 sch_out["ok"] = False
+            from .write_verification import finish_live_write
+
+            finish_live_write(home, run, sch_out)
         put(run / "result.json", sch_out)
         return sch_out
     if action == "eco":
@@ -675,6 +692,9 @@ def dispatch(home: Path, action: str, data: Row, confirm: str | None) -> Row:
                 eco_out["reopened_verification"] = reopened_ver
                 if not reopened_ver["passed"]:
                     eco_out["ok"] = False
+                from .write_verification import finish_live_write
+
+                finish_live_write(home, run, eco_out)
         put(run / "result.json", eco_out)
         return eco_out
     if action in ("compare", "undo", "explore"):

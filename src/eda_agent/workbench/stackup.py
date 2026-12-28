@@ -22,7 +22,7 @@ def stackup(source: Path, snapshot: SchematicSnapshot | None = None) -> dict[str
         profile = copper_profile(
             (r.kind, dict(r.data, _record_id=r.local_id))
             for r in boards[0].records
-            if r.kind in {"LAYER", "LAYER_PHYS"}
+            if r.kind in {"LAYER", "LAYER_PHYS"} and not getattr(r, "deleted", False)
         )
     except (OSError, BadZipFile):
         return dict(layers=[], count=0, detail="铜层未核实，工程文件无法读取")
@@ -37,4 +37,10 @@ def stackup(source: Path, snapshot: SchematicSnapshot | None = None) -> dict[str
         detail += f"。厚度原值 {values}，单位与成品铜厚待核，未代入线宽计算"
     if issue := stack_issue(profile):
         detail += "。" + issue
-    return dict(layers=stack_names(profile), count=len(profile), detail=detail)
+    return dict(
+        layers=stack_names(profile),
+        count=len(profile),
+        codes=[code for code, _, _ in profile],
+        roles=[role for _, role, _ in profile],
+        detail=detail,
+    )

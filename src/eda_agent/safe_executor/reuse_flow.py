@@ -104,6 +104,8 @@ def card_candidate(card: Row) -> Row:
             "anchor",
             "missing_materials",
             "material_proposals",
+            "reuse_constraints",
+            "constraints_stale",
         )
         if k in card
     }

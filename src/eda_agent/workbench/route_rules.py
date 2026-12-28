@@ -16,6 +16,7 @@ import re
 from collections import defaultdict
 from typing import Any
 
+from .bridge_paths import bridge_paths
 from .sense_taps import sense_taps
 
 Row = dict[str, Any]
@@ -41,7 +42,7 @@ _CAP = re.compile(r"^\s*\d+(?:\.\d+)?\s*[pnuµμm]?F\b", re.I)
 _RES = re.compile(r"^\s*\d+(?:\.\d+)?\s*(?:[kmg]?(?:Ω|ohms?|R)|[kmg])\b", re.I)
 
 
-def _classify(pcb: Row, power: Row) -> dict[str, tuple[str, str]]:
+def _classify(pcb: Row, power: Row, bridges: Row) -> dict[str, tuple[str, str]]:
     """从电源域、功能脚和两端器件实接关系取证。保留网名及大小写，不推断载流值。"""
     names = power.get("pin_names", {})
     parts = pcb.get("components", [])
@@ -71,6 +72,9 @@ def _classify(pcb: Row, power: Row) -> dict[str, tuple[str, str]]:
         elif _RES.match(value):
             resistors[a][b] = resistors[b][a] = ref
 
+    for pad in pcb.get("standalone_pads", []):
+        if pad.get("net"):
+            owners[pad["net"]].add(f"@{pad.get('id', '')}")
     roles = {net: ("普通信号", "无已确认的专用路径，暂按普通信号") for net in owners}
     domains = [d for d in power.get("domains", []) if d.get("net") in owners]
     rails = {d["net"] for d in domains}
@@ -129,6 +133,22 @@ def _classify(pcb: Row, power: Row) -> dict[str, tuple[str, str]]:
                 returns.intersection(caps[net])
             ):
                 roles[net] = ("旁路", f"{desc} 通过电容接参考地")
+    for leg in bridges["bridge_legs"]:
+        info = f"{leg['high']}/{leg['low']} 分立桥，{leg['rail']} 供电"
+        roles[leg["phase_net"]] = ("功率路径", info + "，上管源极与下管漏极相接")
+        roles[leg["shunt_net"]] = (
+            "功率路径",
+            f"{info}，下管经 {leg['shunt']} 回 {leg['ground']}，功率段与取样线须分开",
+        )
+        roles[leg["rail"]] = ("功率路径", f"{leg['rail']} 给分立桥供电，须按并发工况核算")
+    for pair in bridges["kelvin_pairs"]:
+        desc = f"{pair['shunt']} 经 {pair['amplifier']} {pair['channel']} 通道差分取样"
+        for key in ("plus", "minus", "output_net", "filter_net"):
+            if pair[key] and roles[pair[key]][0] == "普通信号":
+                roles[pair[key]] = (
+                    "敏感反馈",
+                    desc + ("，RC 滤波后端，ADC 复用待核" if key == "filter_net" else ""),
+                )
     return roles
 
 
@@ -222,7 +242,8 @@ def plan_rules(pcb: Row, power: Row, settings: Row) -> Row:
     overrides = settings.get("nets", {})
     if not isinstance(overrides, dict):
         raise ValueError("nets 须以精确网名为键")
-    roles = _classify(pcb, power)
+    bridges = bridge_paths(pcb, power)
+    roles = _classify(pcb, power, bridges)
     if unknown := overrides.keys() - roles.keys():
         raise ValueError("布线规则包含未知网络 " + "、".join(sorted(map(str, unknown))))
     layers = {net: "outer" for net in roles}
@@ -254,6 +275,7 @@ def plan_rules(pcb: Row, power: Row, settings: Row) -> Row:
                 + " 的 ADC 候选支路用 8 mil，主段保持原宽，固件复用待核"
             )
     return dict(
+        **bridges,
         sense_taps=taps,
         net_rules={row["net"]: dict(width_mil=row["width_mil"]) for row in widths},
         widths=widths,

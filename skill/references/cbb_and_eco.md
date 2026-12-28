@@ -93,3 +93,23 @@
 - 明确入库时按版本提取。remember 使用 archive、name、members、anchor、summary 和字符串列表 conditions，预览核实有效成员、归档摘要及绑定库。再以同一请求加 preview 运行号与 --confirm 对应摘要存为母版。append 使用 module 和 revision，预览实测位置、旧页和目标后同法确认。确认摘要只用于绑定操作范围，须有用户实际授权，不代签。与其他模块交叉、版本改变或过期均应重新核对。短接异名的原档若无法直接裁成母版，保留拒绝记录，仅在已授权且逐脚重开通过的规范化归档上重新提取。
 - 原生目录续排优先与已有分组对齐。重开按新增 UID 和持久分组核对，检查定义板、旧内容、焊盘及无铜。再从新增卡片只读复用到蓝图和布局预检。原生入库和个人归档卡分开报告。
 - 追加保存后异常先停写，用 reconcile 的 receipt 指向原写入号。原备份、落盘指纹、唯一绑定、母版或旧内容任一不符即保持冻结。仅已保存且有完整预览确认的追加可独立重开复核。verified_append 为真后，在明确授权范围内以原 receipt 和 release_verified 指向复核号，重新验证通过才可释放该次冻结。原失败回执与锁记录保留，全程不重放追加。这不会恢复文件或覆盖别人的编辑。
+
+## 功率通道与采样的可复用条件
+
+在完整模块卡片上记录来源版本、端子方向、功率范围、回流路径、关断门控、正负取样的起止端和证据。先验原理图接网，再验板级独立焊盘和实铜。每路按端口映射，保留私网隔离。多路或已有宿主时不凭网名自动合网。`shared_nets: []` 明确不共享。允许共享时给出 `shared_nets` 或逐路 `port_map`，同时核对额定电压、供电方向、允许电流和单点地。硬件门限和软件限流分开核对。
+
+以下字段按需加入 `reuse` 请求。示例值仅演示结构。用现场数据替换，未获得保存授权时仅做预览。
+
+```json
+{
+  "shared_nets": ["VIN","RETURN"],
+  "reuse_constraints": {
+    "rails":{"VIN":{"min_v":9,"max_v":16,"return_net":"RETURN","evidence":"来源版输入预算及复核记录"}},
+    "protection_nets":["TRIP"],
+    "kelvin_pairs":[{"positive":{"net":"SENSE","source":"R1.2","target":"R2.1"},"negative":{"net":"RETURN","source":"R1.1","target":"R3.1"}}]
+  },
+  "target_rails":{"VIN":{"min_v":11,"max_v":14,"return_net":"RETURN","evidence":"目标输入工况"}}
+}
+```
+
+查看 `shared_net_review`、`channels[].constraints`。检查 `rail_checks`、逐路映射后的测量端、共享地、独立端子和保护网。缺依据保留 UNKNOWN。映射成功仍需验证真实电路。明确要求保存条件时才指定当前 `card_id` 及 `save_reuse_constraints: true`。换版本重新核证。据实际器件资料给补料建议记录角色、额定电压、功率、容差和封装变体。对热盘、异形焊指、安装耳、同号多盘、钢网开口和插件朝向逐个核对。缺价、缺 3D 模型或缺尺寸分别标明。

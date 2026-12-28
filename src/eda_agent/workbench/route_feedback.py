@@ -208,6 +208,7 @@ def compare_layouts(home: Path, data: Row) -> Row:
             output,
             expected_source=(project["baseline"], project["pcb_id"]),
             sense_taps=route.get("sense_taps"),
+            bridge_plan=route,
         )
         cases = json.loads(output.read_text("utf-8"))["cases"]
         base = cases[0]

@@ -12,12 +12,13 @@ import base64
 import hashlib
 import json
 import math
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Mapping
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
+from .board_copper import board_copper, logical_pins
 from .capture import _read
 from .client import Client, _blank_session, _scratch
 from .schematic import SchematicSnapshot, inspect_export
@@ -281,6 +282,9 @@ def _extract_fp_geom(fdoc: Any) -> dict[str, Any]:
                     dict(
                         item,
                         num=str(d.get("num") or r.local_id),
+                        plated=d.get("plated") is True,
+                        unused_inner_layers=d.get("unusedInnerLayers") or [],
+                        special_copper=bool(d.get("specialPad") or pad_type == "POLYGON"),
                         layer_id=layer,
                         through_hole=through,
                         shape="RECT" if pad_type == "POLYGON" else pad_type,
@@ -495,7 +499,8 @@ def extract_generic_board_from_snapshot(
     designator_attrs: dict[str, dict[str, Any]] = {}
     pad_nets_by_comp: dict[str, dict[str, str]] = defaultdict(dict)
     pad_net_by_local: dict[tuple[str, str], str] = {}
-    routing_counts = {"lines": 0, "arcs": 0, "vias": 0, "pours": 0}
+    pin_evidence: dict[tuple[str, str], set[str]] = defaultdict(set)
+    routing_counts, copper_summary, standalone_pads = board_copper(pcb_doc)
     board_strings: list[dict[str, Any]] = []
 
     for r in pcb_doc.records:
@@ -537,18 +542,11 @@ def extract_generic_board_from_snapshot(
                 key_arr = json.loads(r.local_id)
                 if isinstance(key_arr, list) and len(key_arr) >= 4:
                     cid, pnum, plid = str(key_arr[1]), str(key_arr[2]), str(key_arr[3])
-                    pad_nets_by_comp[cid][pnum] = net
+                    pin_evidence[cid, pnum].add(net)
+                    pad_nets_by_comp[cid][pnum] = net if len(pin_evidence[cid, pnum]) == 1 else ""
                     pad_net_by_local[(cid, plid)] = net
             except Exception:
                 pass
-        elif r.kind == "LINE" and rec.get("layerId") in (1, 2):
-            routing_counts["lines"] += 1
-        elif r.kind == "ARC" and int(rec.get("layerId", 0) or 0) in (1, 2):
-            routing_counts["arcs"] += 1
-        elif r.kind == "VIA":
-            routing_counts["vias"] += 1
-        elif r.kind in ("POUR", "POURED"):
-            routing_counts["pours"] += 1
         elif r.kind in ("STRING", "TEXT"):
             lid = int(rec.get("layerId", 3) or 3)
             txt = str(rec.get("text") or "").strip()
@@ -646,11 +644,24 @@ def extract_generic_board_from_snapshot(
             },
         )
         pads_enriched = []
+        numbers = Counter(pad["num"] for pad in fg["pads"])
         for pad in fg["pads"]:
-            net = pad_net_by_local.get((pid, pad["id"])) or p_nets.get(pad["num"]) or ""
+            number = pad["num"]
+            direct = pad_net_by_local.get((pid, pad["id"]))
+            net = direct if direct is not None else (p_nets.get(number) or "")
+            conflict = len(pin_evidence[pid, number]) > 1
+            if numbers[number] > 1 and direct is None:
+                # 同脚号不能拿另一个铜盘的网名冒充本盘连接证据。
+                conflict = bool(pin_evidence[pid, number])
+                net = ""
+            if conflict:
+                p_nets[number] = ""
             bottom = (layer_id == 2) != (pad["layer_id"] == 2)
             layers = ("Top", "Bottom") if pad["through_hole"] else ("Bottom" if bottom else "Top",)
-            pads_enriched.append({**pad, "net": net, "copper_layers": layers})
+            enriched = {**pad, "net": net, "copper_layers": layers}
+            if conflict:
+                enriched["net_conflict"] = True
+            pads_enriched.append(enriched)
         holes = [dict(h) for h in fg.get("holes", [])]
 
         silk = designator_attrs.get(pid)
@@ -749,6 +760,9 @@ def extract_generic_board_from_snapshot(
         for pnum, net in c["pin_nets"].items():
             if net:
                 net_index[net].append(f"{c['des']}.{pnum}")
+    for terminal in standalone_pads:
+        if terminal["net"]:
+            net_index[terminal["net"]].append(terminal["pin"])
 
     return {
         "schema": "generic_board_v1",
@@ -759,6 +773,9 @@ def extract_generic_board_from_snapshot(
         "outline": outline,
         "outline_verified": "polygon_mil" in outline,
         "routing_summary": routing_counts,
+        "copper_summary": copper_summary,
+        "standalone_pads": standalone_pads,
+        "logical_pins": logical_pins(components),
         "component_count": len(components),
         "footprint_count": len(fp_geom),
         "verified_footprint_components": sum(1 for c in components if c["fp_verified"]),

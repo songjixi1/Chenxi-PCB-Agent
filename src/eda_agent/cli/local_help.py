@@ -4,6 +4,11 @@ import argparse
 
 # 动作名对应用途、常用参数及输入提示。优先给出预览调用，避免混淆草稿和原板。
 GUIDES: dict[str, tuple[str, str, str]] = {
+    "board-audit": (
+        "归档与制造层只读复核",
+        "--source 工程.epro2 --input-file 核查.json --output-file 新报告.json --brief",
+        "可选配置含 gerber、previous、evidence。无制造包只报告归档。详见 references/board_audit.md。",
+    ),
     "routers": (
         "本机布线器管理",
         "--router 标识 --router-config 受信配置.json",

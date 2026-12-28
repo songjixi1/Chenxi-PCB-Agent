@@ -618,6 +618,8 @@ def restore(
             verified = refreshed
     else:
         recovery = previous
+        if not data.get("reconciliation"):
+            raise ValueError("写后冻结须凭符合条件的独立对账记录恢复")
         report = record(home, data["reconciliation"])
         verified = get(report / "result.json")
         if (
@@ -648,6 +650,16 @@ def restore(
         raise ValueError("恢复目标、确认或备份校验失败")
     if before.keys() != after.keys() or (previous / "restore-consumed.json").exists():
         raise ValueError("目录结构已变化或已恢复，须先人工对账")
+    initial = previous / "before"
+    old = get(initial / "live.json")
+    native = (previous / "native-write.json").is_file()
+    if native and (
+        not (initial / "board.epro2").is_file()
+        or old.get("project_uuid") != verified["project"]
+        or old.get("account_uuid") != env["account_uuid"]
+        or not data.get("reconciliation")
+    ):
+        raise ValueError("原生写入的基线或恢复对账与本次工程不一致")
     with exclusive(owner, index, run, recovery):
         backend.ensure_closed(index)
         require_disk(index, after)
@@ -681,8 +693,6 @@ def restore(
             current[name] = expected
         require_disk(index, before)
         live = snapshot(backend, index, env, run / "reopened")
-        initial = previous / "before"
-        old = get(initial / "live.json")
         now = get(run / "reopened/live.json")
         fields = (
             "poses",
@@ -695,10 +705,22 @@ def restore(
             "schematic_uuid",
             "pcb_doc_uuid",
             "account_uuid",
-            "drc_summary",
         )
         same = {k: old[k] == now[k] for k in fields}
-        same["drc_items"] = violations(old) == violations(now)
+        drc_compared = not native or bool(old.get("drc_details") and old.get("drc_summary"))
+        if drc_compared:
+            same["drc_summary"] = old["drc_summary"] == now["drc_summary"]
+            same["drc_items"] = violations(old) == violations(now)
+        if native:
+            from .route_equivalence import compare_routes
+            from .write_verification import evaluate_drc
+
+            routes = compare_routes(initial / "board.epro2", run / "reopened/board.epro2")
+            put(run / "route-equivalence.json", routes)
+            same["routes"] = routes["passed"] is True
+            restored_drc = evaluate_drc(now, None, required=True)
+            put(run / "reopened-drc.json", restored_drc)
+            same["drc_complete"] = restored_drc["checked"] is True
         same["archive"] = _copy_signature(
             (initial / "board.epro2").read_bytes()
         ) == _copy_signature(live.archive_bytes)
@@ -713,6 +735,8 @@ def restore(
             restored=True,
             status="COMPENSATED",
             comparison=same,
+            drc_compared=drc_compared,
+            reopened_drc=now.get("drc_summary"),
             rollback_backup=str(rollback),
         )
         put(run / "verified.json", result, new=True)
@@ -732,8 +756,11 @@ def reconcile(home: Path, run: Path, data: Row, backend: LocalBatchBackend, env:
     path = Path(entry["source"])
     owner = sandbox_owner(home, path, env)
     check_local_root(path, dict(env, skill_home=str(owner)))
+    observed = projects.folder_files(path.parent)
     live = snapshot(backend, path, env, run / "actual")
     disk = projects.folder_files(path.parent)
+    if observed != disk:
+        raise ValueError("对账过程中工程发生变化，原冻结保留，不生成恢复确认")
     result: Row = dict(
         run=run.name,
         source=str(path),
@@ -744,6 +771,11 @@ def reconcile(home: Path, run: Path, data: Row, backend: LocalBatchBackend, env:
         frozen=(owner / "locks" / (live.project_uuid + ".json")).exists(),
     )
     result["receipt"] = previous.name
+    if (previous / "native-write.json").is_file():
+        from .write_verification import reconcile_native
+
+        reconcile_native(home, owner, run, previous, entry, disk, env, result)
+        return result
     if (previous / "plan.json").exists():
         from .layout_pose_evidence import pose_rows
 

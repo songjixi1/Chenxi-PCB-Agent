@@ -1,4 +1,19 @@
 /* 电源域与地回流的图例、定位和只读试布结果。 */
+.copper-review { display:grid; gap:7px; min-width:0; }
+.copper-review :is(input:not([type="checkbox"]),select) {
+  min-width:0; width:100%; border:1px solid #c9d9e7; border-radius:6px;
+  padding:6px; color:#234768; background:#fff;
+}
+.copper-review #copperRows { display:grid; gap:4px; }
+.copper-review #copperJump:not([hidden]) { display:flex; gap:4px; flex-wrap:wrap; }
+.copper-review #copperJump button { color:#155f87; background:#e7f4fa; border-radius:5px; padding:5px 7px; }
+.copper-review [data-cu] {
+  display:block; text-align:left; background:#eff6fc; color:#17568b; padding:6px 8px;
+  overflow-wrap:anywhere; white-space:normal; height:auto;
+}
+.copper-review [data-cu]:hover { background:#dcefff; }
+.copper-review [data-cu] small { display:block; margin-top:3px; }
+.copper-review #copperRows > div { display:flex; justify-content:space-between; align-items:center; }
 #powerPanel {
   grid-template-columns:minmax(0,1fr);
   gap:.45em;

@@ -885,19 +885,17 @@ function canvas() {
   $("routeLegend").hidden = !trial;
   const surface = $("surface");
   const four = trial && trial.route.stackup?.count === 4;
-  const hasInner = four || (!trial && !three && view.id === "pcb" &&
-    ["Inner1","Inner2"].every(side => view.copper_stack?.includes(side)));
-  if (hasInner && !surface.querySelector('[value="Inner1"]')) {
-    const before = surface.querySelector('[value="Bottom"]');
-    surface.add(new Option("L2 · 内层", "Inner1"), before);
-    surface.add(new Option("L3 · 内层", "Inner2"), before);
-  }
-  if (hasInner) {
-    surface.querySelector('[value="Inner1"]').text = four ? "L2 · GND" : "L2 · 内层";
-    surface.querySelector('[value="Inner2"]').text = four ? "L3 · 电源" : "L3 · 内层";
-  } else if (surface.options.length > 3) {
-    if (surface.value.startsWith("Inner")) surface.value = "";
+  const inner = four ? ["Inner1","Inner2"] : !trial && !three && view.id === "pcb" ?
+    (view.copper_stack || []).filter(layer => /^Inner\d+$/.test(layer)) : [];
+  const hasInner = inner.length > 0;
+  const innerLabels = inner.map((layer,i) => `L${i+2} · ${four ? ["GND","电源"][i] : "内层"}`);
+  const existing = [...surface.querySelectorAll('[value^="Inner"]')];
+  if (existing.length !== inner.length || existing.some((o,i) => o.value!==inner[i] || o.text!==innerLabels[i])) {
+    const keep = surface.value;
     surface.querySelectorAll('[value^="Inner"]').forEach(o => o.remove());
+    const before = surface.querySelector('[value="Bottom"]');
+    inner.forEach((layer,i) => surface.add(new Option(innerLabels[i], layer), before));
+    surface.value = keep.startsWith("Inner") && !inner.includes(keep) ? "" : keep;
   }
   surface.title = hasInner ? "选层查看本层铜和贯穿孔，保持当前视角" : "按器件安装面筛选，保持当前视角";
   editor.set({
@@ -911,6 +909,7 @@ function canvas() {
     rect: sel.view === viewId ? sel.rect : null,
     markers,
     pins: problem?.view === viewId ? problem.pins || [] : [],
+    archiveMark: showPower && !trial && problem?.archiveBaseline===state.baseline ? problem?.archiveMark : null,
     measurement: problem?.view === viewId && problem.measurement ? problem : null,
     zones: shown.zones.filter((z) => z.view === viewId),
     ghost: diffs
@@ -1152,6 +1151,97 @@ function trialCard(t) {
 function fold(key, heading, count, body) {
   return `<details class="focus-fold" data-fold="${key}"><summary>${esc(heading)}<small>${esc(count)}</small></summary>${body}</details>`;
 }
+function archivePanel(c) {
+  if (!c) return "";
+  const s=c.summary;
+  const n=k=>(c.risk_groups||[]).filter(([i])=>c.risks[i].kind===k).length;
+  return fold("copper","归档铜面与近邻", c.layers.length+" 层 · "+c.tracks.length+" 条线",
+    `<div class="block copper-review">
+      <p>全板直线 ${s.lines||0} · 外层 ${s.outer_lines||0} · 弧 ${s.arcs||0} · 过孔 ${s.vias||0}</p>
+      <p>覆铜边框 ${s.pours||0} · 结果 ${s.poured||0} · 禁铺 ${s.no_pour||0}</p>
+      <div id="copperJump" hidden></div>
+      <select id="copperKind" aria-label="归档铜面检查项">
+        <option value="parallel">同层并行 · ${n("parallel")} 组</option>
+        <option value="reference">参考面缺口 · ${n("reference")} 组</option>
+        <option value="via">换层回流孔待核 · ${n("via")} 组</option>
+        <option value="pad">独立焊盘 · ${c.pads.length}</option>
+      </select>
+      <input id="copperFilter" aria-label="筛选归档网络" placeholder="按网络、功能脚、层、焊盘筛选" />
+      <label><input type="checkbox" id="copperExpand"/> 展开同组全部位置</label>
+      <div id="copperRows"></div>
+      <small>${esc(c.scope||"")} 仅核对归档中已有填充，未代替制造文件核验。</small>
+      ${c.issues.length ? `<p>未展开 ${c.issues.length} 项 · ${esc(c.issues.slice(0,3).join("；"))}</p>` : ""}
+    </div>`);
+}
+let copperScope, copperKind="parallel", copperFilter="", copperExpand=false;
+function bindArchive(c) {
+  if (!c || !$("copperRows")) return;
+  if (copperScope !== state.scope) {
+    copperScope=state.scope;
+    copperKind=c.risks[0]?.kind || "pad";
+    copperFilter="";
+    copperExpand=false;
+  }
+  const kind=$("copperKind"), filter=$("copperFilter"), rows=$("copperRows");
+  kind.value=copperKind;
+  filter.value=copperFilter;
+  $("copperExpand").checked=copperExpand;
+  const name=code=>"L"+(c.codes.indexOf(code)+1);
+  const mark=problem?.archiveBaseline===state.baseline && problem?.archiveMark;
+  if (mark?.reference_layer) {
+    const jump=$("copperJump");
+    jump.hidden=false;
+    for (const layer of new Set([mark.layer,mark.reference_layer,mark.reference_to_layer,mark.to_layer].filter(Boolean))) {
+      const ref=layer===mark.reference_layer || layer===mark.reference_to_layer;
+      const b=document.createElement("button");
+      b.textContent="L"+(c.layers.indexOf(layer)+1)+(ref?" 参考面":" 走线");
+      b.type="button";
+      b.onclick=()=>{
+        $("surface").value=layer;
+        editor.setNet(ref ? mark.other : mark.net);
+        canvas();
+      };
+      jump.appendChild(b);
+    }
+  }
+  let page=0;
+  function renderRows() {
+    const byGroup=(c.risk_groups||[]).filter(([i])=>c.risks[i].kind===copperKind);
+    const all=copperKind==="pad" ? c.pads.filter(a=>!a.issue).map(a=>({...a,code:a.layer_id,
+      kind:"pad",other:a.id,pins:[[a.x,a.y]]})) : byGroup.flatMap(ids=>copperExpand ? ids.map(i=>c.risks[i]) :
+      [{...c.risks[ids[0]],count:ids.length}]);
+    const probes=a=>[a.net,...(a.kind==="parallel"?[a.other]:[])].flatMap(n=>c.probe_pins?.[n]||[]);
+    const items=all.filter(a=>[a.net,a.other,name(a.code),...probes(a)].join(" ").toLowerCase().includes(copperFilter.trim().toLowerCase()));
+    const size=5, group=items.slice(page*size,(page+1)*size);
+    rows.innerHTML=group.map((a,i)=>{
+      const heading=(a.through ? "贯穿" : name(a.code))+" · "+a.net+" / "+a.other+(a.count>1?" · "+a.count+" 处":"");
+      const detail=a.kind==="parallel" ? `并行 ${a.length_mm} mm · 间距 ${a.gap_mm} mm` :
+        a.kind==="via" ? `至 ${name(a.to)} · ${a.distance_mm ? "最近同域孔 "+a.distance_mm+" mm" : "未找到同域地孔"}` :
+        a.kind==="reference" ? `${name(a.reference)} 缺口 ${a.length_mm} mm${a.crossed.length?" · 跨 "+a.crossed.join("、"):""}` :
+        `独立端点 · ${(a.x*.0254).toFixed(2)}, ${(a.y*.0254).toFixed(2)} mm`;
+      const pins=probes(a).slice(0,2).join(" · ");
+      return `<button type="button" data-cu="${i}">${esc(heading)}<small>${esc(detail)}${pins?"<br>"+esc(pins):""}</small></button>`;
+    }).join("") || "<p>没有匹配的定位项。</p>";
+    if (items.length>size) rows.innerHTML+=`<div><button id="copperPrev" ${page===0?"disabled":""}>上页</button>
+      ${page+1} / ${Math.ceil(items.length/size)}
+      <button id="copperNext" ${(page+1)*size>=items.length?"disabled":""}>下页</button></div>`;
+    if ($("copperPrev")) $("copperPrev").onclick=()=>{page--;renderRows();};
+    if ($("copperNext")) $("copperNext").onclick=()=>{page++;renderRows();};
+    for (const el of rows.querySelectorAll("[data-cu]")) el.onclick=()=>{
+      if (getView()?.copper !== c || viewId!=="pcb" || preview || routeOverlay) return;
+      const a=group[Number(el.dataset.cu)];
+      locate({view:"pcb",ids:[],pins:a.pins,text:el.firstChild.textContent,reason:el.lastChild.textContent,
+        archiveBaseline:state.baseline,archiveMark:a});
+      $("surface").value=a.layer || "";
+      editor.setNet(a.net || "");
+      canvas();
+    };
+  }
+  kind.onchange=()=>{copperKind=kind.value; page=0; renderRows();};
+  $("copperExpand").onchange=e=>{copperExpand=e.target.checked;page=0;renderRows();};
+  filter.oninput=()=>{copperFilter=filter.value; page=0; renderRows();};
+  renderRows();
+}
 function remainingIssues(list, highlight) {
   if (!list.length) return "";
   const first = highlight && list[0];
@@ -1290,7 +1380,10 @@ function activity() {
   html += fold("readers", "模型接续", readers.length + " 条记录",
     `<div class="block">${readers.map(([a, r]) => `<small>${esc(a)} 已读取至 v${esc(r)}</small>`).join("") || "<small>暂无模型读取记录</small>"}<small>仅显示本机已上报的操作</small></div>`);
   const power = !preview && !three && viewId === "pcb";
+  const copper = power && !routeOverlay && getView().copper;
+  if (copper) html = archivePanel(copper) + html;
   $("activity").innerHTML = (power ? '<section class="block" id="powerPanel" hidden></section>' : "") + html;
+  if (copper) bindArchive(copper);
   for (const node of $("activity").querySelectorAll("details[data-fold]")) {
     if (!open.has(node.dataset.fold)) continue;
     node.open = true;
@@ -1301,7 +1394,13 @@ function activity() {
 function render() {
   const title = state.project;
   $("project").textContent = title;
-  $("project").title = title + " / " + state.board;
+  const identity = [state.board, state.pcb_id, state.baseline?.slice(0,12)].filter(Boolean).join(" / ");
+  $("project").title = title + " / " + identity;
+  const brand = document.querySelector("header h1");
+  if (brand && state.runtime_version) {
+    brand.title = "星罗引 " + state.runtime_version + " · " + identity;
+    brand.dataset.runtime = state.runtime_version;
+  }
   document.title = title + " · 晨曦硬件工作台";
   $("version").title = "查看版本历史及最近模型处理前后";
   writeLabel();

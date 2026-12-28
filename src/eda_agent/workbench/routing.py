@@ -121,6 +121,10 @@ class Routing:
                 routers=list_routers(self.home),
                 route=info,
                 widths=plan["widths"],
+                bridge_legs=plan["bridge_legs"],
+                kelvin_pairs=plan["kelvin_pairs"],
+                bridge_warnings=plan["bridge_warnings"],
+                blocked_pour_nets=plan["blocked_pour_nets"],
                 stackup=project.get("stackup", {}),
             )
         if not info or info["stale"] or info["status"] not in {"done", "warning"}:
@@ -248,6 +252,10 @@ class Routing:
                 via_mil=via,
                 territory=territory(data.get("territory"), project.get("power", {})),
                 sense_taps=plan["sense_taps"] if profile["engine"] == "grid" else {},
+                bridge_legs=plan["bridge_legs"],
+                kelvin_pairs=plan["kelvin_pairs"],
+                bridge_warnings=plan["bridge_warnings"],
+                blocked_pour_nets=plan["blocked_pour_nets"],
                 ground_plane=ground,
                 widths=plan["widths"],
                 stackup=project.get("stackup", {}),
@@ -304,6 +312,7 @@ class Routing:
                 on_stage=stage,
                 on_batch=batch,
                 sense_taps=route.get("sense_taps"),
+                bridge_plan=route,
                 expected_source=(project["baseline"], project["pcb_id"]),
             )
             case = json.loads(file.read_text("utf-8"))["cases"][0]

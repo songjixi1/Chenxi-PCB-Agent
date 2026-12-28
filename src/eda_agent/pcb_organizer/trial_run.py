@@ -127,6 +127,9 @@ def _brief(case: Row) -> Row:
                 for layer in ("Top", "Bottom")
             ],
         }
+        if zone.get("kelvin_guards"):
+            diagnostic["kelvin_guards"] = len(zone["kelvin_guards"])
+            diagnostic["kelvin_added"] = zone["kelvin_added"]
         value["pour"] = diagnostic
         if zone.get("reference_gaps"):
             gap = zone["reference_gaps"][0]
@@ -204,6 +207,26 @@ def _finish_angles(board: Row, paths: Row, protect: bool) -> tuple[Row, Row]:
     return candidate, stats
 
 
+def _trial_bridges(path: Path, board: Row, plan: Row | None) -> Row:
+    """工作台复用已绑定的图板分析，独立 CLI 从同一归档读取管脚证据。"""
+    keys = ("bridge_legs", "kelvin_pairs", "bridge_warnings", "blocked_pour_nets")
+    if plan is not None and all(k in plan for k in keys):
+        return {k: plan[k] for k in keys}
+    from ..workbench.bridge_paths import bridge_paths
+    from ..workbench.sense_taps import _shunt
+
+    if not any(
+        _shunt(str(c.get("val") or c.get("value") or "")) for c in board.get("components", [])
+    ):
+        return {k: [] for k in keys}
+    from ..workbench.geometry import read_views
+
+    current = read_views(path)
+    if current["baseline"] != board["archive_sha256"] or current["pcb_id"] != board["pcb_doc_uuid"]:
+        raise ValueError("试铺与开尔文取样检查的来源不一致，请刷新后再试")
+    return bridge_paths(current["views"][0], current["power"])
+
+
 def run_trials(
     request: Row,
     profile: Row,
@@ -213,6 +236,7 @@ def run_trials(
     on_batch: Callable[[Row], None] | None = None,
     expected_source: tuple[str, str] | None = None,
     sense_taps: dict[str, list[str]] | None = None,
+    bridge_plan: Row | None = None,
 ) -> Row:
     _keys(
         request,
@@ -265,6 +289,7 @@ def run_trials(
     if len(set(ordered)) != sum(len(g) for g in priority) or any(not g for g in priority):
         raise ValueError("优先级分组不能为空或包含重复网络")
     boards: dict[Path, Row] = {}
+    bridges: dict[Path, Row] = {}
     planned: list[Row] = []
     identity = None
     for option in variants:
@@ -280,6 +305,7 @@ def run_trials(
         path = Path(option.get("archive") or request["archive"]).resolve(strict=True)
         if path not in boards:
             boards[path] = read_trial_board(path)
+            bridges[path] = _trial_bridges(path, boards[path], bridge_plan)
         board = boards[path]
         if expected_source and (board["archive_sha256"], board["pcb_doc_uuid"]) != expected_source:
             raise ValueError("磁盘工程或主板已改变，请重新读取后再试布")
@@ -291,6 +317,22 @@ def run_trials(
         if not isinstance(poses, dict):
             raise ValueError("poses 应为位号到绝对位姿的映射")
         geom = build_board(board, poses, rules)
+        bridge = bridges[path]
+        if bridge["kelvin_pairs"]:
+            geom["kelvin_pairs"] = bridge["kelvin_pairs"]
+        if bridge_plan is None and bridge["bridge_legs"]:
+            # 独立 CLI 也采用功率段的试布下限，用户指定更宽时保留，不据此承诺载流。
+            from ..workbench.route_rules import _DEFAULTS
+
+            for leg in bridge["bridge_legs"]:
+                for field in ("phase_net", "shunt_net", "rail"):
+                    rule = geom["nets"][leg[field]]
+                    rule["width"] = max(rule["width"], _DEFAULTS["功率路径"][1] * 0.0254)
+        bridge["bridge_power_width_mil"] = {
+            leg[field]: round(geom["nets"][leg[field]]["width"] / 0.0254, 3)
+            for leg in bridge["bridge_legs"]
+            for field in ("phase_net", "shunt_net", "rail")
+        }
         if profile["engine"] == "grid" and sense_taps:
             for net, pins in sense_taps.items():
                 rule = geom["nets"][net]
@@ -315,6 +357,8 @@ def run_trials(
                 .get("width_mil", rules["width_mil"]),
             )
         _check_size(geom, budget)
+        if pouring and isinstance(spec, dict) and spec.get("net") in bridge["blocked_pour_nets"]:
+            raise ValueError(f"{spec['net']} 的开尔文取样尚未核清，暂停该网试铺")
         if (watch | set(rules["net_rules"]) | set(ordered) | power_nets) - set(geom["nets"]):
             raise ValueError("重点网或线宽规则包含未知网络，请核对大小写")
         four = len(geom["layers"]) == 4
@@ -329,6 +373,7 @@ def run_trials(
         planned.append(
             {
                 "name": name,
+                **bridge,
                 "trial_notes": geom.get("trial_notes", []),
                 "fixed_overhang": geom.get("fixed_overhang", []),
                 "board": geom,
@@ -399,11 +444,16 @@ def run_trials(
         paths, case["corners"] = _finish_angles(case["board"], paths, protect)
         if pouring:
             paths, report, case["pour"] = pour_routes(case["board"], paths, spec, watch)
+            if case["pour"].get("kelvin_added"):
+                case["corners"] = corner_stats(paths)
             if ground and not four:
                 initial = len(paths["vias"])
+                added = case["pour"].get("kelvin_added")
                 paths, report, case["pour"] = stitch_ground(
                     case["board"], paths, spec, watch, report, case["pour"]
                 )
+                if added:
+                    case["pour"]["kelvin_added"] = added
                 case["stitched"] = len(paths["vias"]) - initial
             save_json(target / "fills.json", paths["fills"])
         else:
@@ -436,6 +486,11 @@ def run_trials(
         if protect:
             overview += " · 过孔避开贴片焊盘"
         overview += f" · 过孔外径/钻径 {rules['via_d_mil']}/{rules['via_drill_mil']} mil"
+        if case["bridge_power_width_mil"]:
+            lower = min(case["bridge_power_width_mil"].values())
+            overview += f" · 分立桥功率段最小试布宽度 {lower:g} mil，载流待核"
+        if case.get("pour", {}).get("kelvin_guards"):
+            overview += f" · 同网试铺已避让 {len(case['pour']['kelvin_guards'])} 条取样支路"
         if case.get("stitched"):
             overview += f" · 接地缝合孔 {case['stitched']}"
         if case["corners"]["remaining"] or case["corners"]["other"]:

@@ -8,6 +8,7 @@ from typing import Any
 from shapely import STRtree, get_parts, union_all  # type: ignore[import-untyped]
 from shapely.geometry import LineString, Point, Polygon  # type: ignore[import-untyped]
 
+from .kelvin_guard import guard_routes
 from .trial_verify import _outline, verify_routes
 
 Row = dict[str, Any]
@@ -98,6 +99,9 @@ def _mask(board: Row, paths: Row, net: str, layer: str) -> tuple[Any, list[Any],
     clearance = max(rules["min_clearance"], nets[net]["clearance"])
     hole_gap = rules["hole_clearance"]
     blocked, drills, contacts = [], [], []
+    for guard in board.get("_kelvin_guards", []):
+        if guard["layer"] == layer:
+            blocked.append(_guard(guard["branch"], clearance))
 
     def copper(item: Row, geom: Any, radius: float = 0.0) -> None:
         other = item["net"]
@@ -239,6 +243,10 @@ def pour_routes(
     """保留外部实际轨迹，重新计算铜面、浮岛和所有焊盘连通分组。"""
     net = spec["net"]
     fills: list[Row] = []
+    original = paths
+    paths, guards = guard_routes(board, paths, net)
+    if guards:
+        board = dict(board, _kelvin_guards=guards)
     removed = 0
     for layer in ["Inner1"] if len(board["layers"]) == 4 else board["layers"]:
         parts, count = _fill_layer(board, paths, spec, layer)
@@ -251,6 +259,8 @@ def pour_routes(
         removed += len(floating)
         actual["fills"] = [f for i, f in enumerate(fills) if i not in floating]
         report = verify_routes(board, actual, protect_smd=True)
+    if guards and original is not paths and report["violations"]:
+        raise ValueError("开尔文试铺直达线未通过几何复核，需独立调整取样路径")
     areas = {
         layer: round(
             sum(
@@ -275,4 +285,9 @@ def pour_routes(
         summary["reference_gaps"] = _reference_gaps(
             actual, net, watched, four=len(board["layers"]) == 4
         )
+    if guards:
+        summary["kelvin_guards"] = [
+            {k: g[k] for k in ("net", "source", "target", "layer")} for g in guards
+        ]
+        summary["kelvin_added"] = len(paths["tracks"]) - len(original["tracks"])
     return actual, report, summary

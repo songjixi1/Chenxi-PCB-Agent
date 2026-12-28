@@ -43,6 +43,7 @@ function draftEngine({ $, esc, select, commit, toast, blocked, onSurfaceChange }
     region,
     markers = [],
     pins = [],
+    archiveMark = null,
     measurement = null,
     ghost = [],
     three = false,
@@ -334,6 +335,77 @@ function draftEngine({ $, esc, select, commit, toast, blocked, onSurfaceChange }
     }
     return out;
   }
+  // 归档走线与试布结果禁止混绘。覆铜只显示已有轮廓，负片层未核实时不填充。
+  function archiveLines() {
+    const c = view.copper, side = $("surface").value;
+    if (!c || trial || !c.layers.length) return "";
+    const inks = ["#7bd4a3", "#fbc56c", "#c392fc", "#56d1da"];
+    const color = t => (net && t.net === net) ? "#fcf172" :
+      t.layer === "Top" ? "#ff816b" : t.layer === "Bottom" ? "#7eb4ff" :
+      inks[(c.layers.indexOf(t.layer)-1) % inks.length];
+    const dim = t => net && net !== t.net;
+    let result = '<g class="passive archive-lines" stroke-linecap="round" stroke-linejoin="round">';
+    for (const t of c.fills) {
+      if (side && side !== t.layer) continue;
+      const alpha = dim(t) ? .025 : side ? .39 : .09;
+      result += `<path fill-rule="evenodd" fill="${color(t)}" opacity="${alpha}" d="${esc(t.path)}"/>`;
+    }
+    for (const layer of (backView() ? c.layers : [...c.layers].reverse())) {
+      if (side && side !== layer) continue;
+      for (const t of c.tracks) {
+        if (t.layer !== layer) continue;
+        const alpha = dim(t) ? .14 : side || net ? .99 : layer.startsWith("Inner") ? .54 : .82;
+        const d = t.points.map(([x,y]) => x + "," + -y).join(" ");
+        result += `<polyline fill="none" points="${d}" stroke-width="${t.w}" stroke="${color(t)}" opacity="${alpha}"/>`;
+      }
+    }
+    if (layers.pads) for (const a of c.pads) {
+      if (a.issue || (!a.through && (!a.layer || side && a.layer !== side))) continue;
+      result += pad({...a,side:a.layer,point:[a.x,a.y]},false,false);
+    }
+    const code = c.codes[c.layers.indexOf(side)];
+    for (const via of c.vias) {
+      const [x,y] = via.at;
+      const d = via.excluded.includes(code) ? via.drill : via.d;
+      const ink = net && via.net === net ? "#fcf172" : "#f7c05d";
+      result += `<circle cx="${x}" cy="${-y}" r="${d/2}" fill="${ink}" opacity="${dim(via) ? .23 : .94}"/>` +
+        `<circle cx="${x}" cy="${-y}" r="${via.drill/2}" fill="#112335"/>`;
+    }
+    return result + "</g>";
+  }
+  // 几何筛查位置只随视图变换，不改变实际图形和批注坐标。
+  function paintArchiveMark(mark) {
+    if (!Array.isArray(mark.at)) return "";
+    const side=$("surface").value;
+    if (side && ![mark.layer,mark.reference_layer,mark.to_layer,mark.reference_to_layer].includes(side)) return "";
+    const [x,y]=mark.at;
+    const dash=' stroke-dasharray="6 4"';
+    const tag='font-weight="600" paint-order="stroke" stroke="#112236" stroke-width="'+3.5*px+'"';
+    const ink="#ff649c", other="#4cfae3";
+    let caption="", body="", lift=24*px;
+    const segment=(a,b,color)=>wire(a,b,stroke("#122a45",6))+wire(a,b,stroke(color,3));
+    if (mark.kind==="parallel" && mark.axis) {
+      const delta=mark.axis.map(n=>n*mark.length_mm*unit/2);
+      mark.pins.forEach(([a,b],i)=>{
+        body+=segment([a-delta[0],b-delta[1]],[a+delta[0],b+delta[1]],i?other:ink);
+      });
+      body+=wire(...mark.pins,stroke("#fff",1.8)+dash);
+      caption="并行 "+mark.length_mm+" mm · 边距 "+mark.gap_mm+" mm";
+    } else if (mark.kind==="reference" && mark.segment) {
+      body=segment(...mark.segment,ink);
+      caption=mark.other+" 投影缺口 "+mark.length_mm+" mm";
+    } else if (mark.kind==="via" && mark.radius_mm) {
+      const r=mark.radius_mm*unit;
+      body=`<circle cx="${x}" cy="${-y}" r="${r}" fill="${ink}" fill-opacity=".07" ${stroke(ink,2)}${dash}/>`;
+      if (mark.nearest) {
+        body+=wire(mark.at,mark.nearest,stroke(other,1.8)+dash);
+        body+=`<circle cx="${mark.nearest[0]}" cy="${-mark.nearest[1]}" r="${9*px}" fill="none" ${stroke(other,2)}/>`;
+      }
+      lift+=r;
+      caption=mark.radius_mm+" mm 内未见 "+mark.other+" 回流孔";
+    } else return "";
+    return '<g class="passive archive-mark">'+body+label([x,y+lift],caption,13*px,"#fff",tag)+"</g>";
+  }
   // 试布结果统一使用毫米，板图单位是 mil。仅投影到当前视角，不创建图元。
   function trialLines() {
     if (!trial) return "";
@@ -449,7 +521,7 @@ function draftEngine({ $, esc, select, commit, toast, blocked, onSurfaceChange }
     if (!sch) s += poly(outline, `fill="${fill}" fill-opacity=".78" ${stroke(layer, 1.8)}`);
     if (!sch && !three && !drag && territoryMap) s += territoryMap(backView(), placed);
     if (shapes) s += shapes.metal;
-    if (!sch && !three) s += trialLines();
+    if (!sch && !three) s += trial ? trialLines() : archiveLines();
     if (sch) s += sheetFrames();
     for (const w of view.wires || []) {
       const points = w.points || w;
@@ -537,7 +609,7 @@ function draftEngine({ $, esc, select, commit, toast, blocked, onSurfaceChange }
         s += poly(p.outline, `fill="${bodyColor}" fill-opacity="${selected ? 0.75 : 0.25}"`);
         const path = p.lines.map(([[a, b], [c, d]]) => "M" + a + " " + -b + "L" + c + " " + -d).join("");
         s += `<path d="${path}" fill="none" ${stroke(selected ? "#ffcc6c" : "#b6d8ff", Math.min(3, 1.2 + 0.12 * zoom))}/>`;
-      } else s += poly(p.outline, `fill="${bodyColor}" fill-opacity="${trial && !selected ? .42 : 1}" ${attr}`);
+      } else s += poly(p.outline, `fill="${bodyColor}" fill-opacity="${(trial || (view.copper && !three)) && !selected ? .42 : 1}" ${attr}`);
       if (layers.pads)
         for (const a of p.pads) {
           if (sch) s += pinLead(p, a);
@@ -665,6 +737,7 @@ function draftEngine({ $, esc, select, commit, toast, blocked, onSurfaceChange }
         s += `<circle class="passive" cx="${x}" cy="${-y}" r="${8 * px}" fill="none" ${stroke("#ff6960", 2)}/>`;
     if (powerOverlay && !sch && !three && !drag && !inner) s += powerOverlay(trial?.gaps);
     if (powerOverlay && trial && inner && $("surface").value === "Inner2") s += powerOverlay(trial.gaps);
+    if (archiveMark && !three && !trial && !sch && layers.marks) s+=paintArchiveMark(archiveMark);
     svg.innerHTML = backView() ? `<g${reflection()}>${s}</g>` : s + (three ? "</g>" : "");
   }
   let drawnSurface = "";
@@ -883,6 +956,7 @@ function draftEngine({ $, esc, select, commit, toast, blocked, onSurfaceChange }
       unit = view.unit === "mil" ? 1 / 0.0254 : 1;
       markers = data.markers;
       pins = data.pins;
+      archiveMark = data.archiveMark;
       measurement = data.measurement;
       ghost = data.ghost.map(transform);
       parts = view.components.map(transform);
