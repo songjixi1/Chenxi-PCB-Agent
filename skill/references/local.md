@@ -119,6 +119,7 @@
 - 保存重开后传 `{"verify_archive": "<重开 .epro2>", "expected_pin_nets": {...}}` 独立核对原理图接网、意外合网与 PCB 同步，明确区分“PCB 仅未布线”与“原理图漏接”。
 
 ### schematic（T3 原理图诊断与智能整理）
+以下示例包含内部重排。若只要求统一格式，保留原纸张与布局，按[原理图版式](schematic_style.md)预演并确认器件、导线零移动。
 ```json
 {
   "archive": "<.epro2 或传 scan>",
@@ -150,7 +151,7 @@
   ```
   工具自动记忆全部受影响器件与波及邻件的原有引脚网络（匿名网自动分配唯一 `AUTO_*` 标签），拆除目标区旧乱线与孤立旧 NetFlag，按规划移动/旋转器件并保留 `Unique ID` 与 PCB 绑定，再通过 `SCH_SourcePin.getGeometry` 自动引出正交短线与规范朝向电源/地 NetFlag；独立重开后自动执行全板逐脚等价复验（零重叠、不断网、不串网）。
 - **常规整理模式**：按物理连通岛（器件 + 绑定 NetFlag + 多跳导线）同步平移，强制执行 `verify_schematic_netlist_equivalence`，输出同视口前后对比 SVG、局部放大 SVG 与 `organize_schematic.js`。
-- **原生功能分区黑色隔离框线与图框强保护**：常规整理与 `mode: "rewire"` 均支持传入 `sections`（`[{"id":"ch1","title":"一、左前电机驱动","members":["U1",...]}]`，自动按移动后器件实测引脚包围盒外扩留白）或显式 `frames`（`[{"title":"一、电源","x1":80,"y1":460,"x2":500,"y2":780}]`），可选 `frame_color`（默认 `"#000000"`）、`frame_line_width`（默认 `2`）、`frame_line_type`（`"solid"` / `"dashed"`）、`draw_section_frames`（设为 `false` 可关闭）。所有框线自动裁切在原有图框内框以内，绝不删改或覆盖原图框/标题栏，重开自动核验 `title_block_preservation.preserved`。
+- **功能分区与图框保护**：常规整理与 `mode: "rewire"` 均支持传入 `sections`（`[{"id":"ch1","title":"一、左前电机驱动","members":["U1",...]}]`，自动按移动后器件实测引脚包围盒外扩留白）或显式 `frames`（`[{"title":"一、电源","x1":80,"y1":460,"x2":500,"y2":780}]`）。在请求顶层显式传入[原理图版式](schematic_style.md)中的六个框线和标题参数。省略时仍可能使用工具旧配色。`draw_section_frames: false` 可关闭新增分区框。核实内框与标题栏的实际边界，保存重开后同时检查 `title_block_preservation.preserved`、分区样式和文字可读性。
 - 两种模式传入 `"execute": true` 时均受写前整目录只读备份与互斥锁保护；携带同磁盘指纹 `scan` 时自动复用基线归档且跳过冗余 PCB-DRC。
 
 ### reuse（历史库原生图页直接派生多路蓝图 + 相对 PCB 布局）

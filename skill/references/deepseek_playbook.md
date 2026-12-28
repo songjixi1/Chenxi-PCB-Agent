@@ -79,8 +79,12 @@
   "sections": [
     {"id": "lf", "title": "一、左前电机驱动", "members": ["U1", "U11", "C39", "C40", "左前1"]}
   ],
-  "frame_color": "#000000",
+  "frame_color": "#A7BCC6",
+  "frame_line_width": 0.7,
   "frame_line_type": "solid",
+  "frame_title_size": 12,
+  "frame_title_color": "#205879",
+  "frame_title_align": "left",
   "stub_len_10mil": 25,
   "place_net_flags": true
 }
@@ -88,7 +92,7 @@
 ```powershell
 & $py -I -m eda_agent.cli.local schematic --input-file rewire.json --execute
 ```
-工具会自动记住全页原网（含匿名直连网与邻件保护）、拆旧乱线、移动旋转器件、按实读引脚坐标重连正交短线与规范电源/地符号，并在画布内画出**原生黑色分区隔离框线与加粗分区标题**（自动留在原有图框以内，强保护图框绝不弄丢），最后独立重开验证全板 `equivalent: true` 与 `title_block_preservation.preserved: true`（也可省略 `placements` 只传 `sections`/`frames` 给已有规整图补画黑色分区框）。
+这段示例用于重排电路。仅统一格式时，按[原理图版式](schematic_style.md)处理原生文字和框线，已有规整电路先预演分区。若会移动器件或导线，改用原生接口仅编辑外观。省略说明可能触发自动注释，须核实内容和配色。保留图框、标题栏和手工标注，重开后分别核对 `equivalent: true`、`title_block_preservation.preserved: true` 和逐页版式。
 
 ### 配方 4：历史模块库检索 → 原生图页直接派生 → 实机落图同步 PCB
 **第 1 步（查库）**：
@@ -126,7 +130,7 @@ $request = @{
     scan = $scan
     page_name = $targetPage
     blueprint = $derived.synthesize_blueprint
-    sync_pcb = $true
+    sync_pcb = $true  # 本例包含 PCB 同步。仅落原理图时用 $false 并跳过 PCB 布局。
 }
 $request | ConvertTo-Json -Depth 32 | Set-Content -Encoding UTF8 .\synth.json
 & $py -I -m eda_agent.cli.local synthesize --input-file .\synth.json --dry-run

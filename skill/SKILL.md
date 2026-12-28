@@ -1,6 +1,6 @@
 ---
 name: eda-hardware-agent
-description: 嘉立创 EDA 专业版硬件助手。用于 .eprj3/.epro2 电路分析、原理图整理、PCB 布局、可布线性检查、走线干扰与载流风险评估、历史模块提取复用、图板联动 ECO 改版。用户在本地工作台框选、批注、手调后说“继续”也使用本 Skill。
+description: 嘉立创 EDA 专业版硬件助手。用于 .eprj3/.epro2 电路分析、原理图整理与多页格式统一、PCB 布局、可布线性检查、走线干扰与载流风险评估、历史模块提取复用、图板联动 ECO 改版。用户在本地工作台框选、批注、手调后说“继续”也使用本 Skill。
 license: GPL-3.0-only
 metadata:
   version: 0.4.17
@@ -15,7 +15,7 @@ metadata:
 - **官方 CLI/API 始终可用。** 模型可直接查询 `lceda-pro --help`、`doc api`、`doc format`，使用 `open`/`invoke` 执行编辑器 API 或自写脚本；本 Skill 不拦截、不替代官方程序。以下均为可选增强命令，不是使用官方 CLI 的前置条件。
 - **本 Skill 提供专业工程增强。** 覆盖首次引导与历史库管理、一次实读建立按需电路索引、手册原页查证、历史多路派生接网、缺失电路最坏工况计算与蓝图预检、原理图分区与组内整理及等价校验、PCB 可布线性同条件选稿、动态预留区避让、自然语言 ECO 影响分析与三方端点重开核验。
 - **用户只用自然语言提需求和验收。** 用户不需要编辑 JSON、坐标、网表、命令或审批票据。仅查看、分析或预览时绝不修改工程或库。
-- **所有工程都要有可读的原理图。** 整理、新建设计和改版新增电路时，在嘉立创原生图页画可编辑的功能分区框、中文标题和简短说明。注明已核实的脚序、关键参数或信号去向，保留用户图形与标题栏。网页同步展示，独立重开逐项核对文字、框线和网络，跳过或未验的分区单列。浏览、批注和仅 PCB 任务不写原理图。
+- **所有工程都要有可读的原理图。** 涉及原理图绘制、格式统一、整理、复用落图或 ECO 时，先读[原理图版式](references/schematic_style.md)。新图默认嘉立创 A3 横向原生图框、深蓝页题、蓝灰细分区框和左下技术说明。已有工程沿用原图框与用户指定模板。 整理、新建设计和改版新增电路时，在嘉立创原生图页画可编辑的功能分区框、中文标题和简短说明。注明已核实的脚序、关键参数或信号去向，保留用户图形与标题栏。网页同步展示，独立重开逐项核对文字、框线和网络，跳过或未验的分区单列。浏览、批注和仅 PCB 任务不写原理图。
 - **工程检查不可省略。** 查原厂手册、核工况与最坏边界、检原理图网络等价、查 PCB 通道阻挡与旁路代价、核固定件/丝印/3D、写后独立重开核实。已验证、未检查、失败、资料缺失必须如实分开报告。本工具提供布局、丝印和可布线性试算。查看、仅布局或试布不改走线。已布线板可只读核查实铜，**禁止调用官方自动布局或自动布线**。
 
 ## 使用历史模块
@@ -51,7 +51,7 @@ $python = (Get-Content -LiteralPath (Join-Path $skill 'runtime.txt') -Raw).Trim(
 
 1. **首次使用**按 [首次引导](references/first_use.md) 仅收集历史库、设计偏好。自动沿用绑定，重名让用户选择，失联不得改绑或重建。切换库不迁移旧内容或切换工作工程。
 2. **“继续”或手动批注**按 [工作台](references/workbench.md) 接续。有复制指令时优先执行其中的 workbench.handoff 加 --output-file 新回执.json，身份不符停止，禁止回退默认工程。否则用 continue --brief --output-file 新回执.json。先看 route_task、全部 todo_by_view 和 todo，保留手调与锁定。route_feedback 要用原 scope、base_revision 和 route_id 先复试，勿先改批注令试布失效。结合 pcb_index、routing.handoff 的断组引脚、开窗、线宽和 routing.territory 判断。缺位号或网络时用 show --input-file 同一回执.json 搭配多个 --ref、--net 和 --field 批量查。按最新版本合并更新草稿，优先说处理结果、风险和下一步。
-3. **整理原理图与 PCB**按 [整理流程](references/layout_workflow.md) 与 [布局及三维](references/layout_and_3d.md) 操作。schematic 先 inspect_only，保留原生图框和标题栏，核逐脚等价。PCB 按 [电源、回流与试布](references/power_and_trials.md) 分区并比较候选。涉及功率级、精密采样、快速边沿或铜宽时，按 [开关回路与干扰复核](references/switching_noise.md) 核对实际路径。DRC 和连通检查不能替代抗扰与温升验证。
+3. **整理原理图与 PCB**按 [整理流程](references/layout_workflow.md) 与 [布局及三维](references/layout_and_3d.md) 操作。schematic 先 inspect_only，保留原生图框和标题栏，核逐脚等价。仅统一格式时不拆线重连，不改网络、物料或 PCB。PCB 按 [电源、回流与试布](references/power_and_trials.md) 分区并比较候选。涉及功率级、精密采样、快速边沿或铜宽时，按 [开关回路与干扰复核](references/switching_noise.md) 核对实际路径。DRC 和连通检查不能替代抗扰与温升验证。
 4. **新建、复用和改版**按 [设计流程](references/design_workflow.md) 及 [历史模块](references/cbb_and_eco.md) 进行。听到“沿用上次的电路”时，先用 index 按用途或标识检索，传 preview_limit=1 看最相关来源的缺料与连接边界，多个相近候选再展开比较。来源就绪仍要核实目标工况。仅在用户要求入库时 remember 和 append。ECO 核对改前、预期与重开实读三方端点。用 `--brief` 看差异，确认保留件的位姿、板面、封装与物料未变，并核新增件指定的订货号。
 5. **看手册**按 [原厂资料](references/manuals.md) 核对封装、变体、引脚、额定条件和原图。没有依据时列明局限，不能根据网名推断额定值。
 
