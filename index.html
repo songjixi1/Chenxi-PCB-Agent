@@ -41,12 +41,13 @@ h1{font-size:clamp(28px,3.2vw,44px);line-height:1.32;letter-spacing:.01em}
 .modes a[aria-current]{color:var(--sea)}
 .modes a[aria-current]:after{content:"";position:absolute;inset:auto 0 -1px;height:3px;background:#088ca0}
 .modes a:hover{text-decoration:none;color:var(--sea)}
-.download{gap:6px;font-size:14px;font-weight:550}
+.video-links{display:flex;align-items:center;gap:20px;font-size:14px;font-weight:550;white-space:nowrap}
+.download{gap:6px}
 .cinema{display:grid;grid-template-columns:minmax(0,1fr) clamp(265px,23vw,305px);gap:26px}
 .screen{position:relative;aspect-ratio:16/9;width:100%;align-self:start;overflow:hidden;background:#0a2339;border-radius:10px;box-shadow:0 10px 30px #132a4312}
 video{width:100%;height:100%;display:block}
 #failure{position:absolute;inset:0;text-align:center;align-content:center;background:#102a43;color:white;padding:14px}
-#failure a{display:inline-block;margin-top:8px;color:#8fedfa;text-decoration:underline}
+#failure a{display:block;width:fit-content;margin:8px auto 0;color:#8fedfa;text-decoration:underline}
 aside{display:flex;flex-direction:column;height:0;min-height:100%;border-bottom:1px solid var(--line)}
 aside h2{font-size:18px;padding:4px 0 12px}
 aside span{float:right;font-weight:400;font-size:13px;color:var(--muted);padding-top:5px}
@@ -88,10 +89,12 @@ nav{min-height:62px}
 .modes{width:100%;justify-content:space-between;gap:0}
 .modes a{flex-direction:column;align-items:center;font-size:14px;gap:1px;padding:11px 2px 8px}
 .modes small{font-size:12px}
-.tabs{margin-bottom:13px}
+.tabs{margin-bottom:13px;flex-direction:column;border:0}
+.modes{border-bottom:1px solid var(--line)}
+.video-links{width:100%;justify-content:space-between;padding-top:12px;font-size:13px}
 .screen{border-radius:6px}
 .cinema{display:flex;flex-direction:column}
-.phone{margin-top:12px;justify-content:space-between;font-size:13px;color:var(--muted)}
+.phone{margin-top:12px;font-size:13px;color:var(--muted)}
 .chapters{grid-template-columns:1fr}
 aside h2{font-size:17px}
 .info{display:block;font-size:13px;margin:10px 0 24px}
@@ -110,11 +113,11 @@ footer{font-size:12px;flex-wrap:wrap;gap:10px}
 <g fill="white" stroke="#11788e" stroke-width="2.4"><circle cx="5" cy="13" r="2.7"/><circle cx="7" cy="33" r="2.7"/><circle cx="27" cy="35" r="2.7"/></g>
 <path d="M23 1Q25 14 39 16Q25 18 23 32Q21 18 8 16Q21 14 23 1Z" fill="#103551"/>
 <path d="M34 1Q35 5 39 6Q35 7 34 11Q33 7 29 6Q33 5 34 1Z" fill="#04a7b6"/>
-</svg>星罗引<small>v0.4.15</small></a>
+</svg>星罗引<small>v0.4.17</small></a>
 <div class="actions">
 <a class="guide" href="https://github.com/songjixi1/Chenxi-PCB-Agent/blob/main/docs/quickstart.md">快速上手</a>
 <a href="https://github.com/songjixi1/Chenxi-PCB-Agent">GitHub ↗</a>
-<a class="install" href="https://github.com/songjixi1/Chenxi-PCB-Agent/releases/download/v0.4.15/eda-hardware-agent-0.4.15-windows.zip">下载试用包</a>
+<a class="install" href="https://github.com/songjixi1/Chenxi-PCB-Agent/releases/download/v0.4.17/eda-hardware-agent-0.4.17-windows.zip">下载试用包</a>
 </div></nav></header>
 <main class="wrap">
 <div class="hero">
@@ -135,8 +138,11 @@ footer{font-size:12px;flex-wrap:wrap;gap:10px}
 <a href="#full">完整演示 <small>06:55</small></a>
 <a href="#eda">写回效果 <small>00:57</small></a>
 </div>
-<a class="download desktop" href="https://github.com/songjixi1/Chenxi-PCB-Agent/releases/download/v0.4.15/xingluoyin-0.4.15-preview.mp4">
+<div class="video-links">
+<a href="https://www.bilibili.com/video/BV1c327zQEjZ/" target="_blank" rel="noopener">B 站观看 ↗</a>
+<a class="download" href="https://github.com/songjixi1/Chenxi-PCB-Agent/releases/download/v0.4.15/xingluoyin-0.4.15-preview.mp4">
 <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M10 2v11m-5-5 5 5 5-5M2 13v4h16v-4"/></svg>下载当前视频</a>
+</div>
 </div>
 <div class="cinema">
 <div class="screen">
@@ -144,9 +150,12 @@ footer{font-size:12px;flex-wrap:wrap;gap:10px}
 <track kind="subtitles" label="简体中文" srclang="zh-CN" src="preview.vtt">
 请下载视频后观看。
 </video>
-<div id="failure" role="alert" hidden>视频暂时无法播放<br><a class="backup" href="https://github.com/songjixi1/Chenxi-PCB-Agent/releases/download/v0.4.15/xingluoyin-0.4.15-preview.mp4">下载当前视频，在本地观看</a></div>
+<div id="failure" role="alert" hidden>视频暂时无法播放
+<a href="https://www.bilibili.com/video/BV1c327zQEjZ/" target="_blank" rel="noopener">去 B 站观看（国内流畅）</a>
+<a class="backup" href="https://github.com/songjixi1/Chenxi-PCB-Agent/releases/download/v0.4.15/xingluoyin-0.4.15-preview.mp4">下载当前视频本地观看</a>
 </div>
-<div class="mobile phone"><span>画面已含中文字幕</span><a class="download" href="https://github.com/songjixi1/Chenxi-PCB-Agent/releases/download/v0.4.15/xingluoyin-0.4.15-preview.mp4">下载当前视频</a></div>
+</div>
+<div class="mobile phone">画面已含中文字幕</div>
 <aside>
 <h2>完整演示章节<span>点击定位</span></h2>
 <div class="chapters">
@@ -170,11 +179,12 @@ footer{font-size:12px;flex-wrap:wrap;gap:10px}
 <a id="captions" href="preview.vtt" download>下载字幕文件</a></div>
 <section class="start" aria-label="开始使用">
 <div><h2>先看示例</h2><p>完整解压 Windows 试用包，双击“先看效果.html”，即可查看随包示例。在工作台里拖动器件或添加批注，只会修改草稿。</p>
-<a href="https://github.com/songjixi1/Chenxi-PCB-Agent/releases/tag/v0.4.15">查看 v0.4.15 发行说明 ↗</a></div>
+<a href="https://github.com/songjixi1/Chenxi-PCB-Agent/releases/tag/v0.4.17">查看 v0.4.17 发行说明 ↗</a></div>
 <div><h2>在自己的工程里试用</h2><p>按指南完成安装，告诉 Codex 工程路径和主板名，再试着说“帮我找出左路电机驱动，先别改板”。需要写回时，请说明要改哪里、哪些器件必须保持原位。</p>
 <a href="https://github.com/songjixi1/Chenxi-PCB-Agent/blob/main/docs/quickstart.md">阅读安装与使用指南 ↗</a></div>
 </section>
 <details><summary>演示素材与验证范围</summary>
+<p>演示视频录制于 v0.4.15，当前试用包已更新至 v0.4.17。<a href="https://github.com/songjixi1/Chenxi-PCB-Agent/releases/download/v0.4.15/xingluoyin-0.4.15-media.zip">下载演示素材包（ZIP）</a></p>
 <p>视频结合嘉立创实机录屏、工作台操作、不同阶段的归档案例和隔离草稿回放。对话有节选和重排。左路驱动提取、复位电路入库和 40 件布局复核来自不同案例。双路电源板画面在写回后重新打开工程补录。</p>
 <p>四驱板试布中，全部试通的方案仍有 19 项丝印问题待核，部分关键线路和回流变差，因此保留原草稿。试布没有向原板写入铜线，也未完成原生布线规则检查。数据仅对应片中样本，电源输出仍需硬件实测。</p>
 <div class="review"><a href="https://github.com/songjixi1/Chenxi-PCB-Agent/blob/main/docs/evidence.md">目标验收表 ↗</a><a href="https://github.com/songjixi1/Chenxi-PCB-Agent/blob/main/docs/models/README.md">模型实测记录 ↗</a></div>
@@ -188,7 +198,7 @@ const failure=document.getElementById('failure');
 const modes=[...document.querySelectorAll('.modes a')];
 const chapters=[...document.querySelectorAll('.chapters a')];
 const names={preview:'快速预览',full:'完整演示',eda:'写回效果'};
-const release='https://github.com/songjixi1/Chenxi-PCB-Agent/releases/download/v0.4.15/xingluoyin-0.4.15-';
+const mediaPrefix='https://github.com/songjixi1/Chenxi-PCB-Agent/releases/download/v0.4.15/xingluoyin-0.4.15-';
 let selected='preview',pending=null;
 
 function markChapter(){
@@ -211,7 +221,9 @@ function choose(){
   const match=/^t=(\d+)$/.exec(hash);
   const key=match?'full':Object.hasOwn(names,hash)?hash:'preview';
   const seek=match?Math.min(414,Number(match[1])):0;
-  video.pause();
+  // 同一视频内调整 currentTime 会保留播放状态，无需重新请求播放。
+  const keepPlaying=match && selected==='full' && !video.error && !video.paused && !video.ended;
+  if(!keepPlaying)video.pause();
   pending=seek;
   if(key!==selected||video.error){
     selected=key;
@@ -225,14 +237,15 @@ function choose(){
   if(seek)video.removeAttribute('poster');
   else video.poster='cover.jpg';
   video.setAttribute('aria-label','星罗引'+names[key]);
-  document.querySelectorAll('.download,.backup').forEach(a=>a.href=release+key+'.mp4');
+  document.querySelectorAll('.download,.backup').forEach(a=>a.href=mediaPrefix+key+'.mp4');
   document.getElementById('captions').href=key+'.vtt';
   modes.forEach(a=>{
     if(a.hash==='#'+key)a.setAttribute('aria-current','true');
     else a.removeAttribute('aria-current');
   });
   const time=String(Math.floor(seek/60)).padStart(2,'0')+':'+String(seek%60).padStart(2,'0');
-  document.getElementById('status').textContent='当前为'+names[key]+(match?'，已选择 '+time+'，请按播放键观看。':'。');
+  const hint=keepPlaying?'，继续播放。':'，请按播放键观看。';
+  document.getElementById('status').textContent='当前为'+names[key]+(match?'，已选择 '+time+hint:'。');
   position();
   markChapter();
 }
