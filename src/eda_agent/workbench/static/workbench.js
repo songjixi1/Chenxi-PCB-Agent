@@ -185,7 +185,28 @@ function blocked() {
   }
   return false;
 }
-const editor = draftEngine({ $, esc, select, commit, toast, blocked, onSurfaceChange:()=>powerPanel.sync() });
+function pruneSelection() {
+  if (viewId !== "pcb" || sel.view !== viewId) return false;
+  const ids = editor.visibleIds(sel.ids, getView().components);
+  if (ids.length === sel.ids.length) return false;
+  sel = selection(ids);
+  return true;
+}
+function revealParts(ids) {
+  if (viewId !== "pcb" || !$("surface").value) return;
+  const parts = getView().components.filter(p => ids.includes(p.id));
+  if (parts.every(editor.visible)) return;
+  const sides = new Set(parts.map(p => p.side));
+  if (sides.size === 1) editor.followSide(parts[0].side);
+  else $("surface").value = "";
+}
+const editor = draftEngine({
+  $, esc, select, commit, toast, blocked,
+  onSurfaceChange() {
+    powerPanel.sync();
+    if (pruneSelection()) render();
+  },
+});
 let preferReading = true;
 const reader = schematicReader({$,esc,select,trace:traceNet,onModule:activity});
 const reading = () => !$("reading").hidden;
@@ -278,12 +299,16 @@ function screenIssues(snapshot) {
 let stateTag = "";
 async function request(payload, version, probe) {
   const opts = payload
-    ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) }
+    ? {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Workbench": "edit" },
+        body: JSON.stringify(payload),
+      }
     : {};
   const url = payload
     ? "/api/edit"
     : "/api/state" + (version == null ? "" : "?revision=" + encodeURIComponent(version));
-  if (probe?.tag) opts.headers = { "If-None-Match": probe.tag };
+  if (!payload && probe?.tag) opts.headers = { "If-None-Match": probe.tag };
   const r = await fetch(url, { ...opts, cache: "no-store", signal: AbortSignal.timeout(15000) });
   if (probe && r.status === 304 && probe.tag) return null;
   if (probe) probe.tag = r.headers.get("ETag") || "";
@@ -319,7 +344,7 @@ function adopt(data, remote = false) {
     }
     redo = [];
   }
-  if (!state || state.revision !== data.revision || failed) {
+  if (!remote || !state || state.revision !== data.revision || failed) {
     sel = data.selection || { view: "pcb", ids: [] };
     if (!state) {
       const dest = new URLSearchParams(location.search).get("view");
@@ -380,13 +405,14 @@ async function refresh(manual = false) {
     polling = false;
   }
 }
-async function save(body, kind = "edit") {
+async function save(body, kind = "edit", followSide = null) {
   if (busy || failed || !state) return false;
   if (state.busy) {
     toast("工程写入中或结果待核，暂不编辑草稿");
     return false;
   }
   const base = state;
+  const surface = $("surface").value;
   busy = true;
   ++revisionSeen;
   status("暂存中");
@@ -412,6 +438,8 @@ async function save(body, kind = "edit") {
     problem = null;
     logs = false;
     stageFilter = null;
+    // 仅在翻面保存成功且用户没有另选图层时跟随目标面。
+    if (followSide && surface === $("surface").value) editor.followSide(followSide);
     adopt(result);
     $("activity").scrollTop = 0;
     return true;
@@ -436,7 +464,7 @@ async function save(body, kind = "edit") {
 }
 async function select(ids, rect, annotate = false) {
   if (blocked()) return;
-  const target = selection(ids, rect);
+  const target = selection(editor.visibleIds(ids), rect);
   if (
     eq(sel.ids, target.ids) &&
     sel.view === target.view &&
@@ -450,7 +478,21 @@ async function select(ids, rect, annotate = false) {
 }
 function commit(changes, ids = activeIds()) {
   if (blocked()) return;
-  save({ changes, selection: selection(ids, eq(ids, activeIds()) ? sel.rect : null) });
+  let followSide = null;
+  const surface = $("surface").value;
+  if (viewId === "pcb" && surface) {
+    const allowed = new Set(editor.visibleIds(ids));
+    changes = changes.filter(c => allowed.has(c.id));
+    const side = changes[0]?.side;
+    if (side && side !== surface && changes.every(c => c.side === side)) {
+      followSide = side;
+      // 锁定或固定的器件留在原面，不随翻面选区写回。
+      ids = changes.map(c => c.id);
+    } else ids = [...allowed];
+  }
+  if (!changes.length) return;
+  const target = selection(ids, eq(ids, activeIds()) ? sel.rect : null);
+  save({ changes, selection: target }, "edit", followSide);
 }
 function note() {
   if (blocked()) return;
@@ -492,7 +534,11 @@ async function saveNote() {
     rect = [x - w / 2, y - h / 2, x + w / 2, y + h / 2].map((v) => +v.toFixed(5));
   }
   const msg = text || "保持此区域净空";
-  const body = { selection: selection(rect ? editor.regionIds(rect) : activeIds(), rect), note: msg };
+  const body = {
+    selection: selection(rect ? editor.regionIds(rect) : activeIds(), rect),
+    note: msg,
+    ...editor.noteContext,
+  };
   if (reserve) body.zone = { view: viewId, rect, text: msg };
   if (await save(body)) {
     if (unsent?.note === msg || $("content")?.dataset.recovered) {
@@ -509,6 +555,9 @@ const tone = (s) =>
   ({
     完成: "done",
     已处理: "done",
+    已答复: "done",
+    草稿已修改: "done",
+    已写回核实: "done",
     失败: "fail",
     冲突: "fail",
     等待: "wait",
@@ -869,6 +918,7 @@ function canvas() {
   const shown = shownState();
   const view = getView(viewId, shown);
   const diffs = differences();
+  pruneSelection();
   const ids = activeIds();
   const danger = problem
     ? issues.includes(problem) || problem.status === "冲突"
@@ -988,12 +1038,35 @@ function details() {
     ${btn("linkView", viewId === "pcb" ? "原理图定位" : "PCB 定位", "outline blue", "fit")}
   </section>`;
 }
+const noteClosed = n => ["已处理", "已答复", "草稿已修改", "已写回核实"].includes(n.status);
+function noteDiff(d) {
+  const { before, after } = d;
+  if (d.kind === "zone") return `新增预留区 ${after.text} · [${after.rect.join(", ")}]`;
+  const fields = [];
+  const signed = v => (v > 0 ? "+" : "") + Number(v.toFixed(5));
+  for (const axis of ["x", "y"]) {
+    const delta = d["d" + axis + "_mil"];
+    if (delta) fields.push(`${axis} ${before[axis]} → ${after[axis]} (${signed(delta)} mil)`);
+  }
+  if (d.d_ang) fields.push(`${before.angle}° → ${after.angle}° (${signed(d.d_ang)}°)`);
+  if (d.side_changed) fields.push(`${before.side} → ${after.side}`);
+  if (before.locked !== after.locked) fields.push(after.locked ? "已锁定" : "已解锁");
+  return `${d.ref} · ${fields.join("，")}`;
+}
 function showNote(n) {
   const id = shownState().notes.indexOf(n);
+  const perspective = { front: "正面", back: "背面镜像", schematic: "原理图" }[n.perspective];
+  const status = n.status === "已处理" && n.kind === "answer" ? "已答复" : n.status;
+  const context = [perspective || "视角未知", n.surface_filter, n.coord_convention || "坐标约定未知",
+    n.base_revision != null ? "基于 v" + n.base_revision : ""].filter(Boolean).join(" · ");
   return `<section class="block task-note">
-    <div class="spread"><b>批注 · v${esc(n.revision)}</b><span class="kind ${tone(n.status)}">${esc(n.status)}</span></div>
+    <div class="spread"><b>批注 · v${esc(n.revision)}</b><span class="kind ${tone(status)}">${esc(status)}</span></div>
     <div class="notice ${tone(n.status)}">${esc(n.text)}</div>
-    <small>${esc([getView(n.view)?.name, refs(n.ids)].filter(Boolean).join(" · "))}</small>
+    <small>${esc([getView(n.view)?.name, n.target_refs?.join(", ") || refs(n.ids)].filter(Boolean).join(" · "))}</small>
+    <div class="sub">${esc(context)}</div>
+    ${status === "已答复" ? "<small>仅答复 · 无草稿修改</small>" : ""}
+    ${n.applied_revision ? `<b>修改于 v${esc(n.applied_revision)}</b>` : ""}
+    ${(n.diff || []).map(d => `<div>${esc(noteDiff(d))}</div>`).join("")}
     ${n.reason ? `<p>${esc(n.reason)}</p>` : ""}
     ${btn("noteAt:" + id, "定位选区", "link", "fit")}
   </section>`;
@@ -1273,7 +1346,7 @@ function activity() {
         !stageFilter ||
         e.stage === stageFilter ||
         (stageFilter === "批注" &&
-          (e.note_ids?.length || /批注 · |^(处理中|已处理|冲突|待处理) · /.test(e.text))),
+          (e.note_ids?.length || /批注 · |^(处理中|已处理|已答复|草稿已修改|已写回核实|冲突|待处理) · /.test(e.text))),
     )
     .reverse();
   if (logs) {
@@ -1339,24 +1412,24 @@ function activity() {
   if (!preview) {
     const notes = state.notes.slice().reverse();
     const latest = notes.find(n => n !== problem && n.status === "冲突") || notes.find(
-      (n) => n !== problem && (n.status !== "已处理" || n.revision === state.revision),
-    );
+      (n) => n !== problem && !noteClosed(n),
+    ) || notes.find(n => n !== problem);
     const last = state.events.at(-1);
     const showTrial = trial && viewId === "pcb" && !three && !selecting;
     if (last && ["失败", "待核", "等待"].includes(last.status) &&
         !(showTrial && last.status === "待核" && ["布局复试","布线"].includes(last.stage)))
       html += `<section class="block"><h3>${esc(last.stage)} · ${esc(last.status)}</h3><p class="notice ${tone(last.status)}">${esc(brief(last.text, 80))}</p>${btn("event:" + (state.events.length - 1), "查看详情", "link")}</section>`;
-    if (latest && latest.status !== "已处理") html += showNote(latest);
+    if (latest && !noteClosed(latest)) html += showNote(latest);
     if (state.proposal) {
       html += `<section class="block focus-card"><div class="spread"><span class="eyebrow">${icon("compare")}调整建议</span><small>${esc(state.proposal.actor)}</small></div>
         ${proposalBody(state.proposal, trial)}
         ${btn("proposal", "预览调整", "primary", "compare")}
         ${trial?.pending ? btn("route", "查看复试对比", "link") : ""}</section>`;
     } else if (showTrial) html += trialCard(trial);
-    if (latest?.status === "已处理") html += showNote(latest);
+    if (latest && noteClosed(latest)) html += showNote(latest);
     const others = notes.filter(n => n !== problem && n !== latest);
     if (others.length) {
-      const count = others.filter(n => n.status !== "已处理").length;
+      const count = others.filter(n => !noteClosed(n)).length;
       const conflicts = others.filter(n => n.status === "冲突").length;
       html += fold("notes", "其余批注", others.length + " 条" + (conflicts ? " · " + conflicts + " 条冲突" :
         count ? " · " + count + " 条未结" : ""), others.map(showNote).join(""));
@@ -1427,8 +1500,8 @@ function render() {
     $("sheets").replaceChildren(...sheets.map((v) => new Option(v.name, v.id)));
   $("sheets").value = viewId;
   progress();
-  tree();
   canvas();
+  tree();
   activity();
   routingPanel.sync(state.routing);
 }
@@ -2201,6 +2274,7 @@ document.addEventListener("click", (e) => {
     if(!v||busy||blocked())return;
     const n=editor.net;
     if(v.id!==viewId)switchView(v.id);
+    revealParts([id]);
     editor.setNet(n);
     select([id]);
     if(!reading())editor.focusGroup([id]);
@@ -2216,6 +2290,8 @@ document.addEventListener("click", (e) => {
     tree();
   } else if (ids) {
     const list = JSON.parse(ids);
+    if (busy || editor.dragging) return;
+    revealParts(list);
     if (preview || three) {
       sel = selection(list);
       render();
@@ -2303,9 +2379,16 @@ $("current").onclick = () => {
 };
 $("history").onclick = () => state && showLogs();
 document.addEventListener("keydown", (ev) => {
-  if (!state || $("modal").open || ev.target.closest("input,textarea,select") || ev.ctrlKey || ev.metaKey)
+  if (!state || $("modal").open || ev.target.closest("input,textarea,select,[contenteditable]"))
     return;
   const key = ev.key.toLowerCase();
+  if (ev.ctrlKey || ev.metaKey) {
+    if (!ev.altKey && !editor.dragging && !reader.dragging && (key === "z" || key === "y")) {
+      ev.preventDefault();
+      $(key === "y" || ev.shiftKey ? "redo" : "undo").click();
+    }
+    return;
+  }
   if (key === "escape") {
     if (preview) leave();
     else if (main.classList.contains("full")) main.classList.remove("full");
@@ -2321,7 +2404,7 @@ document.addEventListener("keydown", (ev) => {
     if (key === "l") toggleLock();
     if (reading())return;
     if (key === "f") $("flip").click();
-    if (key === " " && ev.target.tagName !== "BUTTON") {
+    if (key === "r" || (key === " " && ev.target.tagName !== "BUTTON")) {
       ev.preventDefault();
       editor.adjust({ turn: ev.shiftKey ? -90 : 90 });
     }

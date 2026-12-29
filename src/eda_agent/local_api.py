@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from .safe_executor.layout_pin_sync import PinSplit as PinSplit
+from .safe_executor.local_skill import parse_switches as parse_switches
 from .safe_executor.pose_checks import PlacementLimit as PlacementLimit
 from .safe_executor.pose_checks import diagnostic as diagnostic
 
@@ -14,6 +15,7 @@ Row = dict[str, Any]
 
 
 def execute_local(home: Path, action: str, data: Row, confirm: str | None) -> Row:
+    parse_switches(data)
     if action in {"workbench", "continue", "collaborate"}:
         from .workbench.actions import command
 
@@ -63,7 +65,7 @@ def _execute(home: Path, action: str, data: Row, confirm: str | None) -> Row:
                 reconcile=unknown,
             )
             if unknown:
-                error["status"] = "TIMEOUT_UNKNOWN"
+                error["status"] = "RECONCILE_REQUIRED" if action == "eco" else "TIMEOUT_UNKNOWN"
             try:
                 put(run / "error.json", error)
                 if unknown and action == "apply":

@@ -12,7 +12,7 @@ from eda_agent.eda_adapter.batch_local import LocalBatchBackend
 from eda_agent.eda_adapter.client import _object, _value
 from eda_agent.eda_adapter.offline import code_size
 
-from .local_skill import Row, get, put, snapshot
+from .local_skill import Row, get, parse_switches, put, snapshot
 from .local_write import backup, exclusive, require_disk
 
 if TYPE_CHECKING:
@@ -480,6 +480,82 @@ def _normalize_pose_spec(spec: Any, current: Row) -> tuple[float, float, float, 
     raise ValueError(f"无法识别的位姿规格：{spec!r}")
 
 
+def top_conflicts(audit: Row) -> list[Row]:
+    """每类先取最小净距，避免多个焊盘挤掉其他类型的冲突。"""
+    from heapq import nsmallest
+
+    samples: list[Row] = []
+    extra: list[Row] = []
+    for kind in (
+        "body_overlaps",
+        "pad_overlaps",
+        "pad_body_overlaps",
+        "oob_components",
+        "package_clearances",
+        "envelope_overlaps",
+    ):
+        hits = audit.get(kind) or []
+        if not hits:
+            continue
+        details = (h if isinstance(h, dict) else {"designator": h} for h in hits)
+        worst = nsmallest(3, details, key=lambda h: h.get("gap_mil") or 0)
+        samples.append(dict(worst[0], kind=kind))
+        extra.extend(dict(h, kind=kind) for h in worst[1:])
+        if len(samples) == 3:
+            return samples
+    for issue in audit.get("commit_blockers") or []:
+        if isinstance(issue, dict) and issue.get("kind") not in {s["kind"] for s in samples}:
+            samples.append(issue)
+            if len(samples) == 3:
+                break
+    return (samples + sorted(extra, key=lambda h: h.get("gap_mil") or 0))[:3]
+
+
+def unverified_checks(row: Row) -> list[str]:
+    """接口检查只覆盖最近板边的二维通道，无法确认实际配对件的插拔。"""
+    pending = list(row.get("unverified") or row.get("gaps") or [])
+    coverage = row.get("coverage") or {}
+    mech = row.get("mechanical_3d") or row
+    if (
+        mech.get("collisions_3d", mech.get("collisions")) is None
+        or mech.get("evidence_mode", mech.get("evidence")) == "TRANSFORM_ESTIMATE"
+    ):
+        pending.append("原生 3D 模型未验证")
+    if (
+        mech.get("missing_height_designators")
+        or mech.get("unmodeled_designators")
+        or mech.get("missing")
+    ):
+        pending.append("部分器件缺少模型或高度")
+    # 只读事实报告已在 gaps 中逐项列出未覆盖的检查。
+    if row.get("gerber_silk_clear") is None and coverage.get("silk") is not False:
+        pending.append("Gerber 丝印未验证")
+    if (not row.get("drc_summary") and coverage.get("drc") is not False) or row.get(
+        "drc_classification"
+    ) in ("MISSING", "INCOMPLETE", "NOT_REQUESTED"):
+        pending.append("真机 DRC 未核实")
+    pending.append("最近板边仅供估算，实际插拔方向与净空未验证，3D 无碰撞不代表可插拔")
+    return list(dict.fromkeys(pending))
+
+
+def mechanical_evidence(report: Row) -> Row:
+    return {
+        key: report[key]
+        for key in (
+            "evidence_mode",
+            "collisions_3d",
+            "missing_height_designators",
+            "component_count",
+            "unmodeled_designators",
+            "connector_access",
+            "height_violations",
+            "keepout_violations",
+            "error",
+        )
+        if key in report
+    }
+
+
 def execute_pcb_placement_and_reopen(
     home: Path,
     run: Path,
@@ -492,10 +568,15 @@ def execute_pcb_placement_and_reopen(
     """通用 PCB 布局写前预检、真机批量落盘、丝印整理与独立重开核验。"""
     import json
     import math
+    from copy import deepcopy
 
     from eda_agent.historical_assets.project_parser import parse_layout_board
     from eda_agent.pcb_organizer.electrical_layout_audit import audit_electrical_layout
-    from eda_agent.pcb_organizer.generic_board import layout_geometry, organize_silkscreen
+    from eda_agent.pcb_organizer.generic_board import (
+        apply_component_pose,
+        layout_geometry,
+        organize_silkscreen,
+    )
     from eda_agent.pcb_organizer.initial_layout import audit_initial_layout
     from eda_agent.pcb_organizer.layout_preview import render_layout_preview_svg
     from eda_agent.pcb_organizer.real_routing_trial import RealBoardTrialRouter
@@ -506,7 +587,9 @@ def execute_pcb_placement_and_reopen(
 
     from .local_audit import return_path_review
     from .local_design import poses as board_poses
+    from .write_verification import evaluate_drc, evaluate_layout_acceptance, finish_live_write
 
+    switches = parse_switches(data)
     target = target_project.resolve(strict=True)
     raw_poses = data.get("poses")
     has_history = "reuse_run" in data or "reuse_runs" in data
@@ -559,14 +642,16 @@ def execute_pcb_placement_and_reopen(
         if comp.get("locked"):
             raise ValueError(f"器件 {des} 已锁定，禁止移动")
         x_mil, y_mil, ang, layer_id = _normalize_pose_spec(spec, comp)
+        # 使用与原生脚本一致的精度，避免预检与重开核验比较不同目标。
+        x_mil, y_mil, ang = round(x_mil, 3), round(y_mil, 3), round(ang, 3) % 360
         planned_poses[des] = (x_mil, y_mil, ang)
         target_meta[des] = (x_mil, y_mil, ang, layer_id)
         moves_payload.append(
             dict(
                 designator=des,
-                x_mil=round(x_mil, 3),
-                y_mil=round(y_mil, 3),
-                angle_deg=round(ang, 3),
+                x_mil=x_mil,
+                y_mil=y_mil,
+                angle_deg=ang,
                 layer_id=layer_id,
             )
         )
@@ -577,28 +662,22 @@ def execute_pcb_placement_and_reopen(
     before_svg = run / "before.svg"
     planned_svg = run / "planned.svg"
     render_layout_preview_svg(board_before, board_poses(board_before), before_svg)
-    render_layout_preview_svg(board_before, planned_poses, planned_svg)
-
-    planned_board = json.loads(json.dumps(board_before))
-    for comp in planned_board.get("components", []):
-        des = str(comp["des"])
-        if des in target_meta:
-            x_mil, y_mil, ang, layer_id = target_meta[des]
-            comp["x"] = x_mil
-            comp["y"] = y_mil
-            comp["ang"] = ang
-            comp["side"] = "Bottom" if layer_id == 2 else "Top"
-            comp["layer"] = layer_id
-    planned_board = layout_geometry(planned_board)
+    planned_components = []
+    for comp in board_before["components"]:
+        meta = target_meta.get(str(comp["des"]))
+        planned_components.append(apply_component_pose(comp, *meta) if meta else deepcopy(comp))
+    planned_board = dict(board_before, components=planned_components)
+    render_layout_preview_svg(planned_board, planned_poses, planned_svg)
     silk_moves: list[Row] = []
+    changed_labels: set[str] = set()
     silk_summary: Row | None = None
-    if data.get("auto_silk", True):
+    if switches["auto_silk"]:
         silk_out = organize_silkscreen(
             planned_board,
             planned_poses,
             min_silk_gap_mil=float(data.get("min_silk_gap_mil", 14.0)),
             board_margin_mil=margin,
-            allow_font_shrink=bool(data.get("allow_silk_font_shrink", True)),
+            allow_font_shrink=switches["allow_silk_font_shrink"],
         )
         silk_moves = list(silk_out.get("silk_moves") or [])
         silk_poses_map = silk_out.get("silk_poses") or {}
@@ -607,6 +686,11 @@ def execute_pcb_placement_and_reopen(
         for comp in planned_board.get("components", []):
             sp = silk_poses_map.get(str(comp["des"]))
             if sp and isinstance(comp.get("silkscreen"), dict):
+                if any(
+                    sp.get(key, comp["silkscreen"].get(key)) != comp["silkscreen"].get(key)
+                    for key in ("x", "y", "angle", "font_size", "stroke_width")
+                ):
+                    changed_labels.add(str(comp["des"]))
                 dx_s = float(sp["x"]) - float(comp["x"])
                 dy_s = float(sp["y"]) - float(comp["y"])
                 lx_s, ly_s = rot_pt(dx_s, dy_s, -float(comp["ang"]))
@@ -634,6 +718,24 @@ def execute_pcb_placement_and_reopen(
         planned_board, advisory=True, min_clearance_mil=min_clr, board_margin_mil=margin
     )
     put(run / "planned-audit.json", planned_audit)
+
+    before_audit = audit_initial_layout(
+        board_before, advisory=True, min_clearance_mil=min_clr, board_margin_mil=margin
+    )
+    put(run / "before-audit.json", before_audit)
+    moved_refs = set(target_meta)
+
+    def acceptance(candidate: Row, *, planned: Row | None = None) -> Row:
+        return evaluate_layout_acceptance(
+            before_audit,
+            candidate,
+            moved_refs=moved_refs,
+            changed_labels=changed_labels,
+            planned_audit=planned,
+            allow_hard_warnings=switches["allow_hard_warnings"],
+        )
+
+    planned_acceptance = acceptance(planned_audit)
 
     planned_electrical = audit_electrical_layout(planned_board, planned_poses)
     put(run / "planned-electrical-audit.json", planned_electrical)
@@ -674,17 +776,14 @@ def execute_pcb_placement_and_reopen(
         before_svg=str(before_svg),
         planned_svg=str(planned_svg),
         zones_svg=str(zones_svg) if zones_svg else None,
+        before_audit=before_audit,
+        moved_refs=sorted(moved_refs),
+        changed_labels=sorted(changed_labels),
         planned_audit=dict(
-            hard_passed=planned_audit.get("hard_passed"),
-            hard_failure_reasons=planned_audit.get("hard_failure_reasons", [])[:20],
-            oob_count=planned_audit.get("oob_count"),
-            body_overlap_count=planned_audit.get("body_overlap_count"),
-            pad_overlap_count=planned_audit.get("pad_overlap_count"),
-            silkscreen_defects=planned_audit.get("silkscreen_defects"),
-            hpwl_mil=planned_audit.get("hpwl_mil"),
+            planned_audit,
             connector_edge_passed=(planned_audit.get("connector_edge_check") or {}).get("passed"),
-            connector_edge_check=planned_audit.get("connector_edge_check"),
         ),
+        **planned_acceptance,
         planned_electrical_audit=dict(
             electrical_passed=planned_electrical.get("electrical_passed"),
             summary=planned_electrical.get("summary"),
@@ -704,31 +803,47 @@ def execute_pcb_placement_and_reopen(
             footprint_reviews=[g.get("footprint_review") for g in history_proofs],
             verified_targets=[ref for g in history_proofs for ref in g["target_poses"]],
         )
-    if not data.get("execute", False):
-        return out
-
     if zones_report and not zones_report["passed"]:
-        out.update(ok=False, error="预留区内仍有器件，已中止写入")
-        return out
-    if data.get("strict_electrical") and not planned_electrical.get("electrical_passed"):
-        out["ok"] = False
-        out["error"] = (
-            f"预检发现 {planned_electrical['summary']['critical_count']} 处严重电气布局退化"
-            f"（去耦/关键开关或反馈节点过远），已中止写入；详情见 planned_electrical_audit.findings"
+        out["commit_blockers"].append(dict(kind="reserved_zones", reason="预留区内仍有器件"))
+    if switches["strict_electrical"] and not planned_electrical.get("electrical_passed"):
+        out["commit_blockers"].append(
+            dict(
+                kind="electrical",
+                reason="严重电气布局退化",
+                summary=planned_electrical.get("summary"),
+            )
         )
-        return out
+    out["can_commit"] = not out["commit_blockers"]
+    plan = out["planned_audit"]
+    plan.update(can_commit=out["can_commit"], commit_blockers=out["commit_blockers"])
+    if (plan.get("connector_edge_check") or {}).get("checked_count"):
+        from .mechanical_check import check_candidate_3d
 
-    hard_geom_conflicts = (
-        int(planned_audit.get("oob_count") or 0)
-        + int(planned_audit.get("body_overlap_count") or 0)
-        + int(planned_audit.get("pad_overlap_count") or 0)
-        + int(planned_audit.get("envelope_overlap_count") or 0)
-    )
-    if hard_geom_conflicts > 0 and not data.get("allow_hard_warnings"):
-        out["ok"] = False
-        out["error"] = (
-            f"预检存在 {hard_geom_conflicts} 处硬几何冲突（越界/本体碰撞/焊盘重叠），已中止写入；"
-            f"详情：{planned_audit.get('hard_failure_reasons', [])[:8]}"
+        # 用候选位姿和板面估算通道，不能沿用原板的插拔结论。
+        try:
+            candidate = check_candidate_3d(
+                before_archive,
+                dict(
+                    archive_sha256=board_before["archive_sha256"],
+                    pcb_doc_uuid=board_before["pcb_doc_uuid"],
+                    draft_poses={ref: list(meta[:3]) for ref, meta in target_meta.items()},
+                    continuation=dict(
+                        target_layers={
+                            comps_before[ref]["uid"]: meta[3] for ref, meta in target_meta.items()
+                        }
+                    ),
+                ),
+            )
+            plan["mechanical_3d"] = mechanical_evidence(candidate)
+        except (ValueError, KeyError, OSError, RuntimeError) as exc:
+            plan["unverified"] = [f"候选插拔通道估算失败：{exc}"]
+    plan.update(top_conflicts=top_conflicts(plan), unverified=unverified_checks(plan))
+    if not switches["execute"]:
+        return out
+    if not out["can_commit"]:
+        out.update(
+            ok=False,
+            error=f"预检未通过（硬几何冲突、丝印或其他门禁），已中止写入：{out['commit_blockers'][:8]}",
         )
         return out
 
@@ -839,12 +954,10 @@ def execute_pcb_placement_and_reopen(
         put(run / "reopened-routing-trial.json", reopened_routing_trial)
 
     reopened_live_json = get(run / "reopened" / "live.json")
-    from .write_verification import evaluate_drc, finish_live_write
-
     drc_analysis = evaluate_drc(reopened_live_json, board_after, required=True)
 
     mech_report: Row | None = None
-    if data.get("check_3d"):
+    if switches["check_3d"]:
         from eda_agent.eda_adapter import _live_scope
 
         from .mechanical_check import check_3d
@@ -857,7 +970,7 @@ def execute_pcb_placement_and_reopen(
         put(run / "reopened-3d.json", mech_report)
 
     gerber_ink: Row | None = None
-    if data.get("verify_gerber_silk"):
+    if switches["verify_gerber_silk"]:
         import base64
         from tempfile import TemporaryDirectory
 
@@ -911,19 +1024,17 @@ def execute_pcb_placement_and_reopen(
 
     from .native_equivalence import after_reopen
 
+    reopened_acceptance = acceptance(reopened_audit, planned=planned_audit)
     native_check = after_reopen(run)
     verified_ok = bool(
         native_check["passed"]
         and drc_analysis["accepted"]
-        and reopened_audit.get("hard_passed") is True
+        and reopened_acceptance["can_commit"]
         and not pose_errors
         and not non_target_drift
         and not net_mismatches
-        and reopened_audit.get("oob_count", 0) == 0
-        and reopened_audit.get("body_overlap_count", 0) == 0
-        and reopened_audit.get("pad_overlap_count", 0) == 0
         and (not zones_list or reopened_zones_rep["passed"])
-        and (not data.get("strict_electrical") or reopened_electrical.get("electrical_passed"))
+        and (not switches["strict_electrical"] or reopened_electrical.get("electrical_passed"))
         and (mech_report is None or not mech_report.get("collisions_3d"))
         and (gerber_ink is None or bool(gerber_ink.get("clear")))
     )
@@ -933,7 +1044,9 @@ def execute_pcb_placement_and_reopen(
         reused_before_snapshot=reused_before,
         actual_svg=str(actual_svg),
         live_execution=live_receipt,
+        reopened_audit=reopened_audit,
         reopened_verification=dict(
+            **reopened_acceptance,
             passed=verified_ok,
             max_xy_err_mil=round(max_xy_err_mil, 3),
             pose_errors=pose_errors,
@@ -946,6 +1059,10 @@ def execute_pcb_placement_and_reopen(
             oob_count=reopened_audit.get("oob_count"),
             body_overlap_count=reopened_audit.get("body_overlap_count"),
             pad_overlap_count=reopened_audit.get("pad_overlap_count"),
+            pad_body_overlap_count=reopened_audit.get("pad_body_overlap_count"),
+            envelope_overlap_count=reopened_audit.get("envelope_overlap_count"),
+            package_clearance_count=reopened_audit.get("package_clearance_count"),
+            top_conflicts=top_conflicts(dict(reopened_audit, **reopened_acceptance)),
             silkscreen_defects=reopened_audit.get("silkscreen_defects"),
             gerber_silk_clear=(bool(gerber_ink.get("clear")) if gerber_ink is not None else None),
             exposed_copper_clear=gerber_ink.get("exposed_copper_clear") if gerber_ink else None,
@@ -983,18 +1100,11 @@ def execute_pcb_placement_and_reopen(
             routing_trial=reopened_routing_trial,
             drc_classification=drc_analysis.get("classification"),
             drc_summary=reopened_live_json.get("drc_summary"),
-            mechanical_3d=(
-                dict(
-                    evidence_mode=mech_report.get("evidence_mode"),
-                    collisions_3d=mech_report.get("collisions_3d"),
-                    missing_height_designators=mech_report.get("missing_height_designators"),
-                    component_count=mech_report.get("component_count"),
-                )
-                if mech_report
-                else None
-            ),
+            mechanical_3d=mechanical_evidence(mech_report) if mech_report else None,
         ),
     )
+    proof = out["reopened_verification"]
+    proof["unverified"] = unverified_checks(proof)
     if history_proofs:
         from .reuse_flow import verify_modules
 

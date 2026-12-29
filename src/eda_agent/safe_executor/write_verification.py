@@ -59,16 +59,223 @@ def evaluate_drc(live: Row, board: Row | None, *, required: bool) -> Row:
     return report
 
 
+# 物理审计中的跨面项已包含在焊盘/本体明细中，不能重复计数。
+_GEOMETRY = (
+    ("oob_count", "oob_components"),
+    ("body_overlap_count", "body_overlaps"),
+    ("pad_overlap_count", "pad_overlaps"),
+    ("pad_body_overlap_count", "pad_body_overlaps"),
+    ("envelope_overlap_count", "envelope_overlaps"),
+    ("package_clearance_count", "package_clearances"),
+)
+_SILK = (
+    ("inverted_count", "inverted_items"),
+    ("silk_overlap_count", "silk_overlaps"),
+    ("pad_overlap_count", "pad_overlaps"),
+    ("body_occluded_count", "body_occluded"),
+    ("oob_count", "oob_items"),
+)
+
+
+def _layout_defects(audit: Row) -> list[Row]:
+    """缺项、未核实或无法归因的硬失败不能作为可继承的历史问题。"""
+    defects: list[Row] = []
+    errors = list(audit.get("verification_errors", []))
+    silk = audit.get("silkscreen_audit") or {}
+    silk_count = 0
+    for source, fields, prefix in ((audit, _GEOMETRY, ""), (silk, _SILK, "silk.")):
+        for count, field in fields:
+            items = source.get(field, [])
+            if source.get(count, len(items)) != len(items):
+                errors.append(f"{prefix}{count} 与明细不符")
+            if prefix:
+                silk_count += len(items)
+            for item in items:
+                detail = dict(designator=item) if isinstance(item, str) else dict(item)
+                if not detail.get("designator") and not (detail.get("a") and detail.get("b")):
+                    errors.append(f"{prefix}{field} 缺少受影响对象")
+                    continue
+                defects.append(dict(kind=prefix + field, **detail))
+    if silk_count != audit.get("silkscreen_defects", silk_count):
+        errors.append("丝印缺陷计数与明细不符")
+    cross = audit.get("cross_side_th_details", [])
+    if audit.get("cross_side_th_violations", 0) != len(cross) or any(
+        hit not in audit.get("pad_overlaps", []) and hit not in audit.get("pad_body_overlaps", [])
+        for hit in cross
+    ):
+        errors.append("跨面冲突明细不完整")
+    if audit.get("outline_verified") is False:
+        errors.append("未核实板框")
+    if audit.get("hard_passed") is False:
+        if not any(d["kind"] != "envelope_overlaps" for d in defects):
+            errors.extend(audit.get("hard_failure_reasons") or ["硬失败缺少明细"])
+    elif audit.get("hard_passed") is not True or audit.get("hard_failure_reasons"):
+        errors.append("硬审计结论缺失或矛盾")
+    if errors:
+        defects.append(dict(kind="unverified", reasons=errors))
+    return defects
+
+
+def _refs(issue: Row) -> set[str]:
+    refs = {str(issue[k]) for k in ("a", "b", "designator", "occluded_by") if k in issue}
+    if "pad" in issue:
+        refs.add(str(issue["pad"]).rsplit(".", 1)[0])
+    return refs
+
+
+def _identity(issue: Row) -> str:
+    # 同一对器件可能有多个违规焊盘，保留端点和层信息，净距单独比较。
+    detail = {k: v for k, v in issue.items() if k != "gap_mil"}
+    if (
+        "a" in detail
+        and "b" in detail
+        and detail["a"] > detail["b"]
+        and issue["kind"] != "pad_body_overlaps"
+    ):
+        for left, right in (("a", "b"), ("a_pad", "b_pad"), ("a_kind", "b_kind")):
+            if left in detail and right in detail:
+                detail[left], detail[right] = detail[right], detail[left]
+    return digest(detail)
+
+
+def _compare_layout(
+    before_audit: Row,
+    candidate_audit: Row,
+    *,
+    moved_refs: set[str],
+    changed_labels: set[str],
+    allow_hard_warnings: bool = False,
+) -> Row:
+    """同对象按最小间距优先逐项配对，新增对象和数量增加均不能抵销。"""
+    baseline: dict[str, list[Row]] = {}
+    affected: dict[str, set[str]] = {}
+    blockers: list[Row] = []
+    for old in _layout_defects(before_audit):
+        if old["kind"] == "unverified":
+            blockers.append(dict(old, stage="before"))
+            continue
+        baseline.setdefault(_identity(old), []).append(old)
+        affected.setdefault(old["kind"], set()).update(_refs(old))
+    for group in baseline.values():
+        group.sort(key=lambda d: d.get("gap_mil", 0), reverse=True)
+
+    existing: list[Row] = []
+    new: list[Row] = []
+    worse: list[Row] = []
+    allowed: list[Row] = []
+    for issue in sorted(_layout_defects(candidate_audit), key=lambda d: d.get("gap_mil", 0)):
+        kind = issue["kind"]
+        refs = _refs(issue)
+        matches = baseline.get(_identity(issue))
+        if not matches:
+            if refs & affected.get(kind, set()):
+                worse.append(issue)
+            else:
+                new.append(issue)
+        else:
+            previous = matches.pop()
+            if issue.get("gap_mil", 0) < previous.get("gap_mil", 0):
+                issue["before_gap_mil"] = previous["gap_mil"]
+                worse.append(issue)
+            else:
+                existing.append(issue)
+                # 越界明细只有位号，无法证明移动后越界程度未增加。
+                target = bool(refs & moved_refs)
+                if kind.startswith("silk."):
+                    target |= bool(refs & changed_labels)
+                boundary_unknown = kind in ("oob_components", "silk.oob_items")
+                warning = kind.startswith("silk.") and allow_hard_warnings is not True
+                if not target or not (boundary_unknown or warning):
+                    allowed.append(issue)
+                    continue
+        blockers.append(issue)
+    return dict(
+        blocking_defects=blockers,
+        preexisting_defects=existing,
+        new_defects=new,
+        worsened_defects=worse,
+        accepted_warnings=allowed,
+        allow_hard_warnings=allow_hard_warnings,
+    )
+
+
+def evaluate_layout_acceptance(
+    before_audit: Row,
+    candidate_audit: Row,
+    *,
+    moved_refs: set[str],
+    changed_labels: set[str] | None = None,
+    allow_hard_warnings: bool = False,
+    planned_audit: Row | None = None,
+) -> Row:
+    """写前按原板裁决，重开还须保留预检已修复的项目。"""
+    decision = _compare_layout(
+        before_audit,
+        candidate_audit,
+        moved_refs=moved_refs,
+        changed_labels=changed_labels or set(),
+        allow_hard_warnings=allow_hard_warnings,
+    )
+    blockers = decision["blocking_defects"]
+    if planned_audit is not None:
+        expected = _compare_layout(
+            planned_audit,
+            candidate_audit,
+            moved_refs=moved_refs,
+            changed_labels=changed_labels or set(),
+            allow_hard_warnings=allow_hard_warnings,
+        )
+        for issue in expected["blocking_defects"]:
+            current = {k: v for k, v in issue.items() if k != "before_gap_mil"}
+            if current in decision["accepted_warnings"]:
+                decision["accepted_warnings"].remove(current)
+                blockers.append(dict(issue, stage="planned_to_reopened"))
+    decision.update(can_commit=not blockers, commit_blockers=blockers)
+    return decision
+
+
 def _business_ok(action: str, result: Row, sync: bool) -> bool:
     if result.get("ok") is not True:
         return False
     evidence = result.get("reopened_verification") or {}
     if action == "pcb_place":
-        return evidence.get("passed") is True and evidence.get("hard_passed") is True
+        if evidence.get("passed") is not True:
+            return False
+        if "before_audit" not in result:
+            # 兼容只有全板结论的旧回执，不能据此豁免硬失败。
+            return evidence.get("hard_passed") is True
+        return (
+            result.get("can_commit") is True
+            and evidence.get("can_commit") is True
+            and evidence.get("netlist_preserved") is True
+            and evidence.get("pose_errors") == []
+            and evidence.get("non_target_drift") == []
+            and evaluate_layout_acceptance(
+                result["before_audit"],
+                result["reopened_audit"],
+                planned_audit=result["planned_audit"],
+                moved_refs=set(result["moved_refs"]),
+                changed_labels=set(result["changed_labels"]),
+                allow_hard_warnings=result["allow_hard_warnings"],
+            )["can_commit"]
+            is True
+        )
     if (result.get("reopened_drawings") or {}).get("verified") is not True:
         return False
     if action == "eco":
-        return evidence.get("passed") is True
+        if evidence.get("verdict") != "ECO_VERIFIED_PENDING_MATERIAL":
+            return evidence.get("passed") is True
+        # 未同步时 DRC 会标为 NOT_REQUESTED，不能据此放行待选料草稿。
+        return (
+            sync is True
+            and evidence.get("passed") is False
+            and evidence.get("electrical_passed") is True
+            and evidence.get("schematic_pcb_consistent") is True
+            and evidence.get("untouched_passed") is True
+            and (evidence.get("graph_board") or {}).get("passed") is True
+            and evidence.get("material_confirmation_required") is True
+            and evidence.get("material_confirmed") is False
+        )
     if action in ("schematic", "schematic_rewire"):
         nets = result.get("reopened_netlist_equivalence") or {}
         title = result.get("title_block_preservation") or {}
@@ -128,13 +335,21 @@ def finish_live_write(home: Path, run: Path, result: Row, *, board: Row | None =
         for r in routes.values()
     )
     action_ok = _business_ok(intent["action"], result, required)
-    accepted = action_ok and drc["accepted"] and routes_ok
+    accepted = action_ok and drc["accepted"] is True and routes_ok
+    status = "VERIFIED" if accepted else "RECONCILE_REQUIRED"
+    if (
+        accepted
+        and intent["action"] == "eco"
+        and result["reopened_verification"]["passed"] is False
+    ):
+        status = "VERIFIED_PENDING_MATERIAL"
+        result["status"] = status
     receipt.update(
         ok=accepted,
-        business_verified=action_ok,
+        business_verified=action_ok and status != "VERIFIED_PENDING_MATERIAL",
         drc=drc,
         routes_verified=routes_ok,
-        status="VERIFIED" if accepted else "RECONCILE_REQUIRED",
+        status=status,
     )
     result.update(ok=accepted, drc=drc, routes_verified=routes_ok)
     if intent["action"] == "pcb_place":
@@ -231,7 +446,12 @@ def reconcile_native(
     ):
         blockers.append("原备份缺失或校验失败")
     if verified:
-        if lock.exists() or get(previous / "verified.json").get("status") != "VERIFIED":
+        status = get(previous / "verified.json").get("status")
+        if lock.exists() or not (
+            status == "VERIFIED"
+            or intent["action"] == "eco"
+            and status == "VERIFIED_PENDING_MATERIAL"
+        ):
             blockers.append("存在其他写入，或原验收未完成")
     elif (
         not lock.is_file()

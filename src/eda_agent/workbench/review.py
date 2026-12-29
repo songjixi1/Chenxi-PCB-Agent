@@ -118,11 +118,14 @@ def metrics(project: Row, draft: Row, proposal: Row | None = None) -> list[Row]:
     return sorted(result, key=lambda m: (not m["regressed"], -abs(m["after_mm"] - m["before_mm"])))
 
 
+CLOSED_NOTES = {"已处理", "已答复", "草稿已修改", "已写回核实"}
+
+
 def _note_event(e: Row) -> bool:
     """旧草稿事件只有摘要，新事件另存批注编号。"""
     return (
         bool(e.get("note_ids"))
-        or e["status"] in {"处理中", "待处理", "已处理"}
+        or e["status"] in CLOSED_NOTES | {"处理中", "待处理"}
         or (
             "changes" in e
             and (
@@ -168,7 +171,7 @@ def progress(
     last = current[-1] if current else None
     nodes: list[Row] = []
     notes = draft.get("notes", [])
-    todo = [n for n in notes if n["status"] != "已处理"]
+    todo = [n for n in notes if n["status"] not in CLOSED_NOTES]
     handling = next((n for n in todo if n["status"] == "处理中"), None)
     note_task = bool(last and notes and _note_event(last))
     if last and not note_task:

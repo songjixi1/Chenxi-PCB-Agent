@@ -236,6 +236,13 @@ def build_error_fix_hint(action: str, error_msg: str, data: Mapping[str, Any] | 
     """为失败结果生成直接可执行的中文自愈提示与最小 JSON 模板，避免弱模型陷入重复重试。"""
     msg = str(error_msg or "")
     low = msg.lower()
+    if "工程锁已存在" in msg or (
+        "/locks/" in low.replace("\\", "/") and ("winerror 183" in low or "errno 17" in low)
+    ):
+        return dict(
+            reason="工程锁已存在，工程正在写入、恢复或已冻结。",
+            next_step="请勿删锁或重复写入。先核实原操作是否结束，若已冻结，凭原操作号运行 reconcile 只读对账。",
+        )
     if "重名" in msg or "多个" in msg and "历史" in msg:
         return dict(
             reason="本机存在多个同名历史模块库，无法猜测绑定哪一个。",
@@ -324,6 +331,11 @@ def build_llm_guidance(action: str, result: Mapping[str, Any]) -> Row:
         return dict(
             summary="执行结果需核对，停止该目标的新写入，不要按原请求重试。",
             next_steps=[f"保留备份与失败回执，先只读对账。原操作号 {result.get('run')}"],
+        )
+    if action == "eco" and result.get("status") == "VERIFIED_PENDING_MATERIAL":
+        return dict(
+            summary="ECO 已落盘并重开核验，物料待确认，尚未完整验收。",
+            next_steps=["可继续编辑草稿。按 material_warnings 核对改值件料号，补料后再验收。"],
         )
     if result.get("ok") is False:
         return dict(

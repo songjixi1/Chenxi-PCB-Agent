@@ -84,15 +84,27 @@ def exclusive(home: Path, index: Path, run: Path, recovery: Path | None = None) 
     folder.mkdir(exist_ok=True)
     lock = folder / (projects.ids(index)[1] + ".json")
     guard = lock if recovery is None else lock.with_suffix(".recovering")
-    put(guard, dict(run=run.name, source=str(index)), new=True)
     try:
-        if recovery is not None and get(lock) != dict(run=recovery.name, source=str(index)):
-            raise ValueError("冻结状态与对账不符，禁止恢复")
+        put(guard, dict(run=run.name, source=str(index)), new=True)
+    except FileExistsError as exc:
+        raise FileExistsError(f"工程锁已存在，工程正在写入、恢复或已冻结。锁文件 {guard}") from exc
+    verified = run / "verified.json"
+    if recovery is not None:
+        try:
+            if get(lock) != dict(run=recovery.name, source=str(index)) or verified.exists():
+                raise ValueError("冻结状态与对账不符，禁止恢复")
+        except BaseException:
+            # 未取得恢复资格，不能依据无关任务的写入或核验标记清理原锁。
+            guard.unlink()
+            raise
+    try:
         yield
     finally:
-        if not (run / "writing").exists() or (run / "verified.json").exists():
-            if recovery is not None and (run / "verified.json").exists():
+        if verified.is_file():
+            if recovery is not None:
                 lock.unlink()
+            guard.unlink()
+        elif not (run / "writing").exists():
             guard.unlink()
 
 

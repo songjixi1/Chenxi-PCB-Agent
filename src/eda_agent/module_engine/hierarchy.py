@@ -6,7 +6,7 @@ import hashlib
 import json
 import math
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from typing import Any
 
 import contracts as c
@@ -31,6 +31,36 @@ def module_identities(partition: c.ModulePartitionResult) -> dict[str, str]:
     if len(set(result.values())) != len(result) or result.keys() & set(result.values()):
         raise ValueError("模块身份冲突，请复核分区")
     return result
+
+
+def resolve_module_ref(
+    modules: Iterable[Row],
+    ref: object,
+    *,
+    components_by_uid: Mapping[str, c.ComponentEntity] | None = None,
+) -> Row:
+    """按模块 ID、UID、锚点或给定的成员位号查找，多个字段命中同一模块只计一次。"""
+    if not isinstance(ref, str) or not ref.strip():
+        raise ValueError("模块标识必须为非空字符串")
+    hits = [
+        module
+        for module in modules
+        if ref
+        in (module.get("module_id"), module.get("module_uid"), module.get("anchor_designator"))
+        or (
+            components_by_uid is not None
+            and any(
+                components_by_uid[uid].designator == ref
+                for group in module["sub_groups"].values()
+                for uid in group
+            )
+        )
+    ]
+    if not hits:
+        raise ValueError(f"模块标识 {ref!r} 不存在，请核对当前分区")
+    if len(hits) != 1:
+        raise ValueError(f"模块标识 {ref!r} 存在歧义，命中 {len(hits)} 个模块，请使用唯一标识")
+    return hits[0]
 
 
 class Topology:
@@ -320,19 +350,7 @@ class Topology:
     def focus(self, ref: str | None) -> Row | None:
         if ref is None:
             return None
-        hits = [
-            m
-            for m in self.modules
-            if ref in (m["module_id"], m["module_uid"])
-            or any(
-                self.graph.components[u].designator == ref
-                for ids in m["sub_groups"].values()
-                for u in ids
-            )
-        ]
-        if len(hits) != 1:
-            raise ValueError("模块不存在或不唯一，请先省略 focus 查看分区并使用 module_uid")
-        return hits[0]
+        return resolve_module_ref(self.modules, ref, components_by_uid=self.graph.components)
 
     def root(self) -> Row:
         return dict(

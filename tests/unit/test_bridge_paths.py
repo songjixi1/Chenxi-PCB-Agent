@@ -240,6 +240,7 @@ Path('result.json').write_text(json.dumps(out),'utf-8')
         trial_run.run_trials(
             payload, router, dest, bridge_plan=dict(plan, blocked_pour_nets=["PG"])
         )
+    dest = tmp_path / "check-pass.json"
     trial_run.run_trials(payload, router, dest, expected_source=("sha", "pcb"), bridge_plan=plan)
     result = json.loads(dest.read_text("utf-8"))["cases"][0]
     assert result["pour"]["kelvin_added"] == 2

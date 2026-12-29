@@ -168,6 +168,22 @@ def create_server(
             if status != 304:
                 self.wfile.write(body)
 
+        def _drain_small_body(self) -> None:
+            # Windows 上提前关闭仍有未读 POST 请求体的连接会触发 TCP RST，导致客户端丢失 403 响应。
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                return
+            if 0 < size <= 65536:
+                self.rfile.read(size)
+
+        def valid_write(self, host: str, action: str) -> bool:
+            return (
+                self.headers.get("Origin") == "http://" + host
+                and self.headers.get("X-Workbench") == action
+                and self.headers.get("Sec-Fetch-Site") in ("same-origin", None)
+            )
+
         def handle_request(self, post: bool) -> None:
             host = f"127.0.0.1:{self.connection.getsockname()[1]}"
             if (
@@ -175,6 +191,8 @@ def create_server(
                 or self.headers.get("Origin", "http://" + host) != "http://" + host
                 or self.headers.get("Sec-Fetch-Site") in {"cross-site", "same-site"}
             ):
+                if post:
+                    self._drain_small_body()
                 self.reply(dict(ok=False, error="只允许本机工作台访问"), 403)
                 return
             uri = urlsplit(self.path)
@@ -189,11 +207,8 @@ def create_server(
                             raise ValueError("请在工作台提交优化请求")
                         self.reply(routing.read(paths=parse_qs(uri.query).get("paths") == ["1"]))
                         return
-                    if (
-                        self.headers.get("Origin") != "http://" + host
-                        or self.headers.get("X-Workbench") != "routing"
-                        or self.headers.get("Sec-Fetch-Site") not in ("same-origin", None)
-                    ):
+                    if not self.valid_write(host, "routing"):
+                        self._drain_small_body()
                         self.reply(dict(ok=False, error="请从当前工作台启动试布"), 403)
                         return
                     size = int(self.headers.get("Content-Length", "0"))
@@ -208,11 +223,8 @@ def create_server(
                     else:
                         self.reply(routing.start(payload), 202)
                 elif post and uri.path == "/api/history":
-                    if (
-                        self.headers.get("Origin") != "http://" + host
-                        or self.headers.get("X-Workbench") != "history"
-                        or self.headers.get("Sec-Fetch-Site") not in ("same-origin", None)
-                    ):
+                    if not self.valid_write(host, "history"):
+                        self._drain_small_body()
                         self.reply(dict(ok=False, error="请从当前工作台打开历史模块"), 403)
                         return
                     size = int(self.headers.get("Content-Length", "0"))
@@ -230,6 +242,10 @@ def create_server(
                         return
                     self.reply(reply, 200 if reply.get("ok") else 409)
                 elif post and uri.path == "/api/edit":
+                    if not self.valid_write(host, "edit"):
+                        self._drain_small_body()
+                        self.reply(dict(ok=False, error="请从当前工作台编辑草稿"), 403)
+                        return
                     size = int(self.headers.get("Content-Length", "0"))
                     if (
                         self.headers.get_content_type() != "application/json"

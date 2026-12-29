@@ -409,6 +409,7 @@ def evaluate_layout_quality(
 
 def render_layout_preview_svg(board: Row, poses: Mapping[str, Pose], out_svg: Path) -> str:
     """零依赖生成高清晰度矢量 SVG 预览图（含圆角/异形板框、正反面器件、穿透通孔与位号）。"""
+    board = geo.layout_geometry(board)
     outline = board["outline"]
     min_x, min_y = float(outline["min_x"]), float(outline["min_y"])
     max_x, max_y = float(outline["max_x"]), float(outline["max_y"])
@@ -462,29 +463,30 @@ def render_layout_preview_svg(board: Row, poses: Mapping[str, Pose], out_svg: Pa
                 f'<rect x="{rx}" y="{ry}" width="{rw}" height="{rh}" '
                 f'fill="{fill}" fill-opacity="0.72" stroke="{stroke}" stroke-width="1"/>'
             )
-            cx, cy, ang = pose
-            for pad_rec in part.get("pads") or []:
-                px, py = geo.rot_pt(float(pad_rec.get("x", 0.0)), float(pad_rec.get("y", 0.0)), ang)
-                pw = max(2.0, float(pad_rec.get("w", 12.0)) * scale)
-                ph = max(2.0, float(pad_rec.get("h", 12.0)) * scale)
-                if int(round(ang + float(pad_rec.get("pad_angle", 0.0)))) % 180 == 90:
-                    pw, ph = ph, pw
-                th = bool(pad_rec.get("through_hole", False)) or pad_rec.get("layer_id") == 12
-                pcol = "#eab308" if th else ("#f59e0b" if side_pass == "Top" else "#38bdf8")
-                pcx, pcy = sx(cx + px), sy(cy + py)
-                lines.append(
-                    f'<rect x="{round(pcx - pw / 2, 2)}" y="{round(pcy - ph / 2, 2)}" '
-                    f'width="{round(pw, 2)}" height="{round(ph, 2)}" fill="{pcol}"/>'
-                )
-                if th:
-                    hd = (
-                        max(float(pad_rec.get("hole_w", 0.0)), float(pad_rec.get("hole_h", 0.0)))
-                        * scale
+            cx, cy, _ = pose
+            # 与碰撞审计共用铜层、中心、未投影尺寸和角度。SVG 的 Y 轴向下。
+            for feature in geo.physical_features(part, pose)[1:]:
+                x0, y0, x1, y1 = feature.box
+                pcx, pcy = sx((x0 + x1) / 2), sy((y0 + y1) / 2)
+                w, h, shape = feature.dims
+                pw, ph = round(w * scale, 2), round(h * scale, 2)
+                if feature.kind == "hole":
+                    color = "#0f172a"
+                elif len(feature.layers) == 2:
+                    color = "#eab308"
+                else:
+                    color = "#f59e0b" if feature.layers == ("Top",) else "#38bdf8"
+                style = f'fill="{color}" transform="rotate({-feature.angle} {pcx} {pcy})"'
+                if shape == "ELLIPSE":
+                    lines.append(
+                        f'<ellipse cx="{pcx}" cy="{pcy}" rx="{pw / 2}" ry="{ph / 2}" {style}/>'
                     )
-                    if hd > 1.0:
-                        lines.append(
-                            f'<circle cx="{pcx}" cy="{pcy}" r="{round(hd / 2, 2)}" fill="#0f172a"/>'
-                        )
+                else:
+                    radius = min(pw, ph) / 2 if shape == "OVAL" else 0
+                    lines.append(
+                        f'<rect x="{round(pcx - pw / 2, 2)}" y="{round(pcy - ph / 2, 2)}" '
+                        f'width="{pw}" height="{ph}" rx="{radius}" {style}/>'
+                    )
             lines.append(
                 f'<text x="{sx(cx)}" y="{sy(cy) + 3}" fill="#f8fafc" font-size="11" '
                 f'stroke="#0f172a" stroke-width="3" paint-order="stroke" '

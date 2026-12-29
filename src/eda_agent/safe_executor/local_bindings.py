@@ -655,7 +655,7 @@ def selected(home: Path) -> Row:
     return row
 
 
-def resolve_source(home: Path, action: str, data: Row) -> Path:
+def resolve_source(home: Path, action: str, data: Row, plan: Row | None = None) -> Path:
     switched = data.get("switch_project", False)
     if switched and (switched is not True or action != "inspect" or not data.get("source")):
         raise ValueError("切换工程需明确指定 inspect 和新路径")
@@ -678,9 +678,106 @@ def resolve_source(home: Path, action: str, data: Row) -> Path:
         current = Path(selected(home)["source"])
         if path != current:
             raise ValueError("当前原工程登记路径变化，须重新指定")
-    if action == "inspect" and data.get("source") and data.get("switch_project") is not True:
-        return path
+    if action == "apply" or (
+        action in {"place", "synthesize", "schematic", "eco"} and data.get("execute") is True
+    ):
+        _verify_write_inputs(home, path, data, plan)
     return path
+
+
+def _verify_write_inputs(home: Path, target: Path, data: Row, plan: Row | None) -> None:
+    """逐项核对请求与计划的来源，不能用一个合法扫描掩盖另一个工程的归档。"""
+    from .historical_source import _archive_host, _meta, host_pcbs
+    from .local_design import record
+
+    current = selected(home) if (home / "current-project.json").exists() else {}
+    project = projects.ids(target)[1]
+    if current and (Path(current["source"]) != target or current["project"] != project):
+        raise ValueError("写入目标与当前工程不符，请先明确切换工程")
+
+    expected = dict(project_uuid=project)
+    if current:
+        expected.update(
+            account_uuid=current["account"],
+            board_uuid=current["board"],
+            pcb_doc_uuid=current["pcb"],
+            selection=current["selection"],
+        )
+        profile = get(target).get("profile") or {}
+        if "pcbs" in profile:
+            pcb = profile["pcbs"].get(current["pcb"])
+            if not pcb or pcb.get("board") != current["board"]:
+                raise ValueError("当前工程清单中的主板或 PCB 身份已变化")
+
+    def check_identity(row: Row) -> None:
+        if any(row.get(k) and row[k] != v for k, v in expected.items()) or (
+            row.get("source") and Path(row["source"]).resolve() != target
+        ):
+            raise ValueError("计划或扫描与目标工程身份不符")
+
+    checked: set[Path] = set()
+
+    def check_scan(scan: Path) -> None:
+        if scan in checked:
+            return
+        if not (scan / "result.json").is_file():
+            raise ValueError("扫描缺少工程来源，请重新实读")
+        info = get(scan / "result.json")
+        if not info.get("source") or info.get("project", project) != project:
+            raise ValueError("扫描缺少目标工程来源或工程身份不符")
+        check_identity(info)
+        live = scan / "before/live.json"
+        if live.is_file():
+            check_identity(get(live))
+        geometry = scan / "geometry.json"
+        if geometry.is_file() and (digest := get(geometry).get("archive_sha256")):
+            if sha256((scan / "before/board.epro2").read_bytes()).hexdigest() != digest:
+                raise ValueError("工程扫描归档已被替换")
+        checked.add(scan)
+
+    def check_archive(source: Path) -> None:
+        if source == target:
+            return
+        if source.suffix.lower() != ".epro2":
+            raise ValueError("计划来源与目标工程路径不符")
+        if source.name == "board.epro2" and source.parent.name == "before":
+            scan = source.parent.parent
+            if scan.parent == home / "runs" and (scan / "geometry.json").is_file():
+                check_scan(scan)
+                return
+        if (source.parent / "live.json").is_file():
+            check_identity(get(source.parent / "live.json"))
+        (pcb,) = host_pcbs(_archive_host(source).documents)
+        (actual,) = host_pcbs(folder_snapshot(target).documents)
+        if pcb.uuid != actual.uuid or _meta(pcb)["board"] != _meta(actual)["board"]:
+            raise ValueError("归档主板或 PCB 与目标工程不符")
+
+    for key in ("draft", "base_draft"):
+        if data.get(key):
+            draft = record(home, str(data[key]))
+            if (draft / "binding.json").is_file():
+                require_current(home, get(draft / "binding.json"))
+            check_scan(record(home, get(draft / "design.json")["scan"]))
+
+    inputs = [data]
+    if plan is not None:
+        inputs.append(plan)
+    if data.get("plan_run"):
+        inputs.append(get(record(home, str(data["plan_run"])) / "eco-plan.json"))
+    if supplied := data.get("plan"):
+        inputs.append(supplied if isinstance(supplied, dict) else get(Path(supplied)))
+    plan_identity = {"project": project}
+    if current:
+        plan_identity.update({k: current[k] for k in ("account", "board", "pcb")})
+    for row in inputs:
+        check_identity(row)
+        if row is not data and any(row.get(k) and row[k] != v for k, v in plan_identity.items()):
+            raise ValueError("计划与目标工程身份不符")
+        if row.get("scan"):
+            check_scan(record(home, str(row["scan"])))
+        for key in ("source_archive", "archive", "host_archive"):
+            if row.get(key):
+                check_archive(Path(row[key]).resolve(strict=True))
 
 
 def project_identity(path: Path, live: Row) -> Row:
@@ -694,11 +791,31 @@ def project_identity(path: Path, live: Row) -> Row:
 
 
 def select_verified(
-    home: Path, action: str, data: Row, path: Path, live: Row, env: Row
+    home: Path,
+    action: str,
+    data: Row,
+    path: Path,
+    live: Row,
+    env: Row,
+    *,
+    save_result: Callable[[str | None], None] | None = None,
 ) -> str | None:
     """只在完整实读成功后记忆设计目标。单独查看其他工程不改变选择。"""
     marker = home / "current-project.json"
-    previous = selected(home) if marker.exists() else {}
+    with selection_lock(home):
+        previous = selected(home) if marker.exists() else {}
+        binding = _verified_binding(previous, action, data, path, live, env)
+        token = str(binding["selection"]) if binding else None
+        if save_result:
+            save_result(token)
+        if binding and binding != previous:
+            put(marker, binding, new=not previous)
+        return token
+
+
+def _verified_binding(
+    previous: Row, action: str, data: Row, path: Path, live: Row, env: Row
+) -> Row | None:
     actual = project_identity(path, live)
     if (
         actual["account"] != env["account_uuid"]
@@ -710,16 +827,15 @@ def select_verified(
     if previous and Path(previous["source"]) == path:
         if any(previous[k] != value for k, value in actual.items()):
             raise ValueError("原路径的工程、账号或板卡身份变化，停止操作")
-        return str(previous["selection"])
+        if action != "inspect" or data.get("switch_project") is not True:
+            return previous
     if action != "inspect":
         return None
-    if previous and not data.get("switch_project"):
+    if previous and data.get("switch_project") is not True:
         return None
     if previous and previous["account"] != actual["account"]:
         raise ValueError("不得跨账号接管当前修改工程")
-    token = secrets.token_hex(16)
-    put(marker, dict(**actual, selection=token), new=not previous)
-    return token
+    return dict(**actual, selection=secrets.token_hex(16))
 
 
 def require_current(home: Path, binding: Row) -> None:

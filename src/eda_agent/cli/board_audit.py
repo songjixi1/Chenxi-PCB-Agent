@@ -20,18 +20,16 @@ def run(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     if not args.source or not args.output_file or (args.raw_json is not None and args.input_file):
         parser.error("需要 --source、--output-file 新报告.json，可选 --input-file 或 --json")
     try:
-        if args.output_file.exists():
-            raise ValueError("报告已存在，请另指定新文件")
         conf = (
             _read_json_file(args.input_file)
             if args.input_file
             else json.loads(args.raw_json if args.raw_json is not None else "{}")
         )
-        result = board_audit.audit(
-            args.source, conf, args.input_file.parent if args.input_file else Path.cwd()
-        )
-        full = json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
         with args.output_file.open("x", encoding="utf-8") as out:
+            result = board_audit.audit(
+                args.source, conf, args.input_file.parent if args.input_file else Path.cwd()
+            )
+            full = json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
             out.write(full)
         sys.stdout.buffer.write(
             (

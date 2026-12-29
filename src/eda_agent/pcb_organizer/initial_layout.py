@@ -187,6 +187,7 @@ def _issues(
     space: _Space,
     *,
     cross_audit: Row,
+    clearance_hits: list[Row] | None = None,
 ) -> tuple[list[str], list[str]]:
     boxes = {d: _box(parts[d], pose) for d, pose in poses.items()}
     oob = sorted(d for d, b in boxes.items() if not _inside(b, bounds, radius, space))
@@ -197,6 +198,8 @@ def _issues(
         if parts[a]["side"] == parts[b]["side"]:
             clearance = geo.box_gap(boxes[a], boxes[b])
             if clearance < gap:
+                if clearance_hits is not None:
+                    clearance_hits.append(dict(a=a, b=b, gap_mil=clearance))
                 issues.append(f"{a} 与 {b} 封装重叠或净距不足（{clearance:g} mil）")
         elif frozenset((a, b)) in cross_pairs:
             issues.append(f"{a} 与 {b} 跨面焊盘或钻孔冲突")
@@ -226,6 +229,7 @@ def audit_initial_layout(
     )
     edge = geo.check_connector_edge_placement(board, poses, metadata_only=True)
     reasons = audit["hard_failure_reasons"]
+    physical_reason_count = len(reasons)
     if (
         not parts
         or len(parts) != len(board["components"])
@@ -239,6 +243,8 @@ def audit_initial_layout(
         for p in parts.values()
     ):
         reasons.append("封装几何或板面未核实")
+    audit["verification_errors"] = reasons[physical_reason_count:]
+    clearance_hits: list[Row] = []
     issues, oob = _issues(
         parts,
         poses,
@@ -247,7 +253,9 @@ def audit_initial_layout(
         _radius(board, board_margin_mil),
         _Space(from_outline(board["outline"]), board_margin_mil),
         cross_audit=audit,
+        clearance_hits=clearance_hits,
     )
+    audit.update(package_clearances=clearance_hits, package_clearance_count=len(clearance_hits))
     reasons.extend(issues)
     oob = sorted(set(oob).union(audit["oob_components"]))
     audit.update(oob_count=len(oob), oob_components=oob)

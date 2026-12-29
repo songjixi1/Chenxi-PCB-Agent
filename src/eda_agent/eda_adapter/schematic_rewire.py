@@ -1099,10 +1099,13 @@ let removedFlags = 0;
 const protectedSet = new Set((args.protectedTitleBlockIds || []).map(String));
 for (const fid of args.removeFlagIds || []) {
     if (protectedSet.has(String(fid))) continue;
-    const r = await eda.sch_SourcePrimitiveComponent.removeNetFlag({
-        projectId, schematicName, pageName, primitiveId: String(fid)
-    });
-    check(r?.ok, "移除旧网标失败：" + fid);
+    const target = {projectId, schematicName, pageName, primitiveId: String(fid)};
+    let result = await eda.sch_SourcePrimitiveComponent.removeNetFlag(target);
+    // 4.1.128 的孤立 Netport-BI 需按普通图元删除。
+    if (!result?.ok && result?.error?.code === "PRIMITIVE_TYPE_MISMATCH") {
+        result = await eda.sch_SourcePrimitiveComponent.remove({...target, withWires: false});
+    }
+    check(result?.ok, "移除旧网标失败：" + fid + " " + JSON.stringify(result?.error));
     removedFlags++;
 }
 await eda.sch_SourceDocument.waitForPersistReady({ projectId, timeoutMs: 15000 });

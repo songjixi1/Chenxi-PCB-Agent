@@ -84,7 +84,8 @@ def _mm(box: Box) -> Box:
 def _footprint(part: Row) -> Box:
     a, b, c, d = part["bbox"]
     # 只读快照保留封装原始坐标。底面先沿 X 轴镜像，再按板上角度旋转。
-    local = (a, -d, c, -b) if part["layer"] == 2 else (a, b, c, d)
+    pending = part["layer"] == 2 and part.get("local_mirror_pending", True)
+    local = (a, -d, c, -b) if pending else (a, b, c, d)
     return _mm(world_bbox(local, part["x"], part["y"], part["ang"]))
 
 

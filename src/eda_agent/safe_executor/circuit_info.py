@@ -1029,11 +1029,12 @@ def query_index(index: Row, data: Row, home: Path | None = None) -> Row:
         for name in names:
             if name == "power":
                 result[name] = _power_detail(index)
+            elif name in ("mounting", "mounting_holes"):
+                result[name] = summary["mounting_holes"]
             elif name in (
                 "modules",
                 "channels",
                 "interfaces",
-                "mounting",
                 "unidentified",
                 "history",
                 "schematic_pages",

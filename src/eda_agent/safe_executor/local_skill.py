@@ -25,6 +25,67 @@ Row = dict[str, Any]
 NAME = "历史模块复用库"
 run_trace = client.trace
 
+# 缺省值只供执行器读取，不回填请求。部分动作还会根据字段是否存在选择流程。
+_SWITCH_DEFAULTS = dict(
+    execute=False,
+    sync_pcb=True,
+    allow_hard_warnings=False,
+    auto_silk=True,
+    allow_silk_font_shrink=True,
+    strict_electrical=False,
+    check_3d=False,
+    verify_gerber_silk=False,
+    include_sheet_frame=True,
+    place_net_flags=True,
+    arrange_internal=True,
+    inspect_only=False,
+    switch_project=False,
+    switch_library=False,
+    select_library=False,
+    auto_create=True,
+    install=False,
+    list_libraries=False,
+    complete_onboarding=False,
+    refresh=False,
+    from_draft=False,
+    save_card=False,
+    save_material_proposals=False,
+    use_material_proposals=False,
+    save_reuse_constraints=False,
+    auto_schematic_layout=True,
+    require_complete=False,
+    routing=True,
+    routing_select=False,
+)
+
+
+def _strict_bool(name: str, value: object) -> bool:
+    if not isinstance(value, bool):
+        raise ValueError(f"{name} 必须是布尔值（true 或 false）")
+    return value
+
+
+def parse_switches(data: Row) -> dict[str, bool]:
+    """在工作台、执行器和可独立调用的写入入口统一检查请求开关。"""
+    switches = {
+        key: _strict_bool(key, data.get(key, default)) for key, default in _SWITCH_DEFAULTS.items()
+    }
+    for group, key in (
+        ("routing_probe", "enabled"),
+        ("routing_capacity", "enabled"),
+        ("routing_capacity", "probe_order"),
+    ):
+        options = data.get(group)
+        name = f"{group}.{key}"
+        value = options.get(key, True) if isinstance(options, dict) else True
+        switches[name] = _strict_bool(name, value)
+    channels = data.get("channels")
+    if isinstance(channels, list):
+        for index, channel in enumerate(channels):
+            if isinstance(channel, dict) and "keep_identity" in channel:
+                _strict_bool(f"channels[{index}].keep_identity", channel["keep_identity"])
+    return switches
+
 
 def library_name(label: str = "") -> str:
     """演练库只允许受限后缀，禁止路径、原库别名和任意工程名。"""
@@ -37,14 +98,21 @@ def library_name(label: str = "") -> str:
 
 def put(path: Path, value: Any, *, new: bool = False) -> None:
     temp = path.with_name(secrets.token_hex(12) + ".tmp")
-    with temp.open("x", encoding="utf8") as f:
-        json.dump(value, f, ensure_ascii=False, indent=2, allow_nan=False)
-        f.flush()
-        os.fsync(f.fileno())
-    if new:
-        temp.rename(path)
-    else:
-        temp.replace(path)
+    stream = temp.open("x", encoding="utf8")
+    try:
+        with stream:
+            json.dump(value, stream, ensure_ascii=False, indent=2, allow_nan=False)
+            stream.flush()
+            os.fsync(stream.fileno())
+        if not new:
+            temp.replace(path)
+        elif os.name == "nt":
+            temp.rename(path)
+        else:
+            # POSIX rename 会覆盖目标，硬链接只在目标不存在时发布完整文件。
+            os.link(temp, path)
+    finally:
+        temp.unlink(missing_ok=True)
 
 
 def get(path: Path) -> Any:
@@ -164,7 +232,21 @@ def _reusable_before_from_scan(home: Path, data: Row) -> tuple[Path | None, dict
 
 
 def dispatch(home: Path, action: str, data: Row, confirm: str | None) -> Row:
+    switches = parse_switches(data)
     home.mkdir(parents=True, exist_ok=True)
+    if action == "apply" or (
+        action in {"place", "synthesize", "schematic", "eco"} and switches["execute"]
+    ):
+        from .local_bindings import selection_lock
+
+        with selection_lock(home):
+            return _dispatch(home, action, data, confirm, switches)
+    return _dispatch(home, action, data, confirm, switches)
+
+
+def _dispatch(
+    home: Path, action: str, data: Row, confirm: str | None, switches: dict[str, bool]
+) -> Row:
     run = home / "runs" / (time.strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(4))
     run.mkdir(parents=True)
     client.trace.set(run / "cli.jsonl")
@@ -237,6 +319,7 @@ def dispatch(home: Path, action: str, data: Row, confirm: str | None) -> Row:
                 snapshot(backend_new, tpl_src, env_new, run / "template_snap", include_drc=False)
                 tpl_epro2 = run / "template_snap" / "board.epro2"
 
+        include_sheet_frame = tpl_epro2 is not None and switches["include_sheet_frame"]
         raw_blank = build_blank_receiver_epro2(
             tpl_epro2,
             friendly_name=proj_name,
@@ -244,8 +327,7 @@ def dispatch(home: Path, action: str, data: Row, confirm: str | None) -> Row:
             board_width_mil=round(width_mm / 0.0254, 3),
             board_height_mil=round(height_mm / 0.0254, 3),
             page_names=page_names,
-            include_sheet_frame=tpl_epro2 is not None
-            and bool(data.get("include_sheet_frame", True)),
+            include_sheet_frame=include_sheet_frame,
             native_outline=True,
         )
         ticket = local_intent(
@@ -268,8 +350,7 @@ def dispatch(home: Path, action: str, data: Row, confirm: str | None) -> Row:
             width_mm=width_mm,
             height_mm=height_mm,
             pages=list(page_names),
-            sheet_frame_included=tpl_epro2 is not None
-            and bool(data.get("include_sheet_frame", True)),
+            sheet_frame_included=include_sheet_frame,
             opened=opened_info,
         )
         put(run / "result.json", out_create)
@@ -278,7 +359,7 @@ def dispatch(home: Path, action: str, data: Row, confirm: str | None) -> Row:
         from .local_bindings import resolve_source
         from .local_live_ops import execute_pcb_placement_and_reopen
 
-        target_proj = resolve_source(home, "inspect", data)
+        target_proj = resolve_source(home, action, data)
         reuse_arch, reuse_disk = _reusable_before_from_scan(home, data)
         out_place = execute_pcb_placement_and_reopen(
             home,
@@ -345,16 +426,16 @@ def dispatch(home: Path, action: str, data: Row, confirm: str | None) -> Row:
                     board_uuid=str(data.get("board_uuid") or ""),
                     page_uuid=str(data.get("page_uuid") or ""),
                     page_name=str(data.get("page_name") or ""),
-                    sync_pcb=bool(data.get("sync_pcb", True)),
-                    place_net_flags=bool(data.get("place_net_flags", True)),
+                    sync_pcb=switches["sync_pcb"],
+                    place_net_flags=switches["place_net_flags"],
                     frame_spec={**data, **data["blueprint"]},
                 )
                 out_synth["script_file"] = str(script_file)
-                if data.get("execute"):
+                if switches["execute"]:
                     from .local_bindings import resolve_source
                     from .local_live_ops import execute_script_with_backup_and_reopen
 
-                    target_proj = resolve_source(home, "inspect", data)
+                    target_proj = resolve_source(home, action, data)
                     reuse_arch, reuse_disk = _reusable_before_from_scan(home, data)
                     live_receipt = execute_script_with_backup_and_reopen(
                         home,
@@ -364,7 +445,7 @@ def dispatch(home: Path, action: str, data: Row, confirm: str | None) -> Row:
                         action_label="synthesize",
                         reusable_before_archive=reuse_arch,
                         reusable_before_disk=reuse_disk,
-                        include_reopen_drc=bool(data.get("sync_pcb", True)),
+                        include_reopen_drc=switches["sync_pcb"],
                     )
                     out_synth["live_execution"] = live_receipt
                     _verify_drawings(out_synth, live_receipt)
@@ -377,7 +458,7 @@ def dispatch(home: Path, action: str, data: Row, confirm: str | None) -> Row:
             arch_path = Path(str(data["verify_archive"])).resolve(strict=True)
             raw_arch = arch_path.read_bytes()
             sch_pins = schematic_pin_connections(raw_arch)
-            sync_requested = bool(data.get("sync_pcb", True))
+            sync_requested = switches["sync_pcb"]
             pcb_pins: dict[tuple[str, str], str] | None = None
             unrouted_nets = list(data.get("pcb_unrouted_nets") or [])
             if sync_requested:
@@ -403,7 +484,7 @@ def dispatch(home: Path, action: str, data: Row, confirm: str | None) -> Row:
                 actual_pcb_pins=pcb_pins,
                 pcb_unrouted_nets=unrouted_nets,
             )
-            if sync_requested and data.get("execute"):
+            if sync_requested and switches["execute"]:
                 from eda_agent.eco_engine.revision_workflow import verify_graph_board
 
                 from .native_equivalence import after_reopen
@@ -444,13 +525,13 @@ def dispatch(home: Path, action: str, data: Row, confirm: str | None) -> Row:
         else:
             raise ValueError("schematic 动作需要 archive (.epro2)、scan 运行号或本地 .eprj3 source")
 
-        if not data.get("inspect_only") and not any(
+        if not switches["inspect_only"] and not any(
             data.get(k) for k in ("mode", "sections", "frames", "placements")
         ):
             from eda_agent.eda_adapter.schematic_rewire import infer_framed_rewire
 
             data = {**data, **infer_framed_rewire(arch, data)}
-        if not data.get("inspect_only") and (
+        if not switches["inspect_only"] and (
             data.get("mode") == "rewire" or data.get("placements") or data.get("frames")
         ):
             from eda_agent.eda_adapter.schematic_rewire import (
@@ -464,11 +545,11 @@ def dispatch(home: Path, action: str, data: Row, confirm: str | None) -> Row:
             script_path = run / "rewire_schematic.js"
             script_path.write_text(render_schematic_rewire_script(rw_plan), encoding="utf-8")
             rw_out: Row = dict(run=run.name, script_file=str(script_path), **rw_plan)
-            if data.get("execute"):
+            if switches["execute"]:
                 from .local_bindings import resolve_source
                 from .local_live_ops import execute_script_with_backup_and_reopen
 
-                target_proj = resolve_source(home, "inspect", data)
+                target_proj = resolve_source(home, action, data)
                 reuse_arch, reuse_disk = _reusable_before_from_scan(home, data)
                 live_receipt = execute_script_with_backup_and_reopen(
                     home,
@@ -509,7 +590,7 @@ def dispatch(home: Path, action: str, data: Row, confirm: str | None) -> Row:
             return rw_out
 
         raw_bytes = arch.read_bytes() if arch.suffix.lower() != ".eprj3" else b""
-        if data.get("inspect_only"):
+        if switches["inspect_only"]:
             from eda_agent.eda_adapter.schematic_lint import lint_schematic
 
             from .local_text_maps import build_schematic_page_maps
@@ -530,7 +611,7 @@ def dispatch(home: Path, action: str, data: Row, confirm: str | None) -> Row:
             raw_bytes,
             sections=data.get("sections"),
             paper=str(data.get("paper") or "A3"),
-            arrange_internal=bool(data.get("arrange_internal", True)),
+            arrange_internal=switches["arrange_internal"],
             title=str(data.get("title") or "原理图整理方案"),
             page_name=str(data.get("page_name") or ""),
             page_uuid=str(data.get("page_uuid") or ""),
@@ -569,7 +650,7 @@ def dispatch(home: Path, action: str, data: Row, confirm: str | None) -> Row:
             previews=svgs,
             **sch_report,
         )
-        if data.get("execute"):
+        if switches["execute"]:
             if sch_report.get("pagination_needed"):
                 raise ValueError("图纸容量不足，请分区分页或调整纸张后再整理")
             from eda_agent.eda_adapter.cbb_sch_layout import verify_schematic_netlist_equivalence
@@ -577,7 +658,7 @@ def dispatch(home: Path, action: str, data: Row, confirm: str | None) -> Row:
             from .local_bindings import resolve_source
             from .local_live_ops import execute_script_with_backup_and_reopen
 
-            target_proj = resolve_source(home, "inspect", data)
+            target_proj = resolve_source(home, action, data)
             reuse_arch, reuse_disk = _reusable_before_from_scan(home, data)
             live_receipt = execute_script_with_backup_and_reopen(
                 home,
@@ -656,16 +737,16 @@ def dispatch(home: Path, action: str, data: Row, confirm: str | None) -> Row:
                     plan,
                     page_uuid=str(data.get("page_uuid") or ""),
                     page_name=str(data.get("page_name") or add_sub_page),
-                    sync_pcb=bool(data.get("sync_pcb", True)),
+                    sync_pcb=switches["sync_pcb"],
                 ),
                 encoding="utf-8",
             )
             eco_out["script_file"] = str(script_path)
-            if data.get("execute"):
+            if switches["execute"]:
                 from .local_bindings import resolve_source
                 from .local_live_ops import execute_script_with_backup_and_reopen
 
-                target_proj = resolve_source(home, "inspect", data)
+                target_proj = resolve_source(home, action, data, plan)
                 reuse_arch, reuse_disk = _reusable_before_from_scan(home, data)
                 live_receipt = execute_script_with_backup_and_reopen(
                     home,
@@ -676,7 +757,7 @@ def dispatch(home: Path, action: str, data: Row, confirm: str | None) -> Row:
                     eco_plan=plan,
                     reusable_before_archive=reuse_arch,
                     reusable_before_disk=reuse_disk,
-                    include_reopen_drc=bool(data.get("sync_pcb", True)),
+                    include_reopen_drc=switches["sync_pcb"],
                 )
                 eco_out["live_execution"] = live_receipt
                 _verify_drawings(eco_out, live_receipt)
@@ -690,8 +771,7 @@ def dispatch(home: Path, action: str, data: Row, confirm: str | None) -> Row:
                     reopened_ver.update(ok=False, passed=False, verdict="GRAPH_BOARD_MISMATCH")
                 put(run / "eco-verify.json", reopened_ver)
                 eco_out["reopened_verification"] = reopened_ver
-                if not reopened_ver["passed"]:
-                    eco_out["ok"] = False
+                # 保留计划和图纸检查结果，由最终核验区分待选料与写入异常。
                 from .write_verification import finish_live_write
 
                 finish_live_write(home, run, eco_out)
@@ -730,6 +810,9 @@ def dispatch(home: Path, action: str, data: Row, confirm: str | None) -> Row:
         draft = record(home, data["draft"])
         if not (draft / "binding.json").exists():
             raise ValueError("仅供研究的草案不可提交，请查看 audit.json")
+        from .local_bindings import resolve_source
+
+        resolve_source(home, action, data)
     if action == "manual" and data.get("reuse"):
         from .local_design import manual_proof
 
@@ -779,8 +862,15 @@ def dispatch(home: Path, action: str, data: Row, confirm: str | None) -> Row:
         from .local_bindings import resolve_source
 
         data["source"] = str(resolve_source(home, action, data))
-    if action == "inspect" and not data.get("refresh"):
+    target_note = "当前修改目标未改变；如需切换请再次执行 inspect 并传 switch_project=true"
+    if (
+        action == "inspect"
+        and not switches["refresh"]
+        and not switches["switch_project"]
+        and (home / "current-project.json").is_file()
+    ):
         from .circuit_info import cached_query
+        from .local_bindings import selected
 
         cached = cached_query(home, data, Path(data["source"]))
         if cached is not None:
@@ -790,6 +880,11 @@ def dispatch(home: Path, action: str, data: Row, confirm: str | None) -> Row:
                 source=data["source"],
                 **cached,
             )
+            result_cached["target_selected"] = Path(selected(home)["source"]) == Path(
+                data["source"]
+            )
+            if not result_cached["target_selected"]:
+                result_cached["target_note"] = target_note
             put(run / "request.json", dict(action=action, arguments=data))
             put(run / "result.json", result_cached)
             return result_cached
@@ -804,7 +899,7 @@ def dispatch(home: Path, action: str, data: Row, confirm: str | None) -> Row:
             save_preferences,
         )
 
-        if data.get("list_libraries"):
+        if switches["list_libraries"]:
             available = list_available_libraries(home)
             result_list: Row = dict(
                 status="LISTED",
@@ -815,8 +910,8 @@ def dispatch(home: Path, action: str, data: Row, confirm: str | None) -> Row:
             put(run / "result.json", result_list)
             return result_list
 
-        is_install = bool(data.get("install"))
-        switch_req = bool(data.get("switch_library") or data.get("select_library"))
+        is_install = switches["install"]
+        switch_req = switches["switch_library"] or switches["select_library"]
         lib_mode = str(data.get("library_mode") or data.get("mode") or "").strip().lower()
         explicit_source = data.get("source")
         # 安装阶段、手选模式、显式路径或关闭 auto_create 时绝不抢建默认库。
@@ -825,7 +920,7 @@ def dispatch(home: Path, action: str, data: Row, confirm: str | None) -> Row:
             and not switch_req
             and not explicit_source
             and lib_mode not in ("manual", "none")
-            and bool(data.get("auto_create", True))
+            and switches["auto_create"]
         )
 
         explicit_root_raw = data.get("project_root")
@@ -932,7 +1027,7 @@ def dispatch(home: Path, action: str, data: Row, confirm: str | None) -> Row:
                 "preferences" in data
                 or "library_mode" in data
                 or "mode" in data
-                or data.get("complete_onboarding")
+                or switches["complete_onboarding"]
                 or result_init.get("bound")
             ):
                 result_init["preferences"] = save_preferences(
@@ -1050,6 +1145,9 @@ def dispatch(home: Path, action: str, data: Row, confirm: str | None) -> Row:
             evidence=report["evidence_mode"],
             missing=report["missing_height_designators"],
             collisions=report["collisions_3d"],
+            connector_access=report.get("connector_access"),
+            height_violations=report.get("height_violations"),
+            keepout_violations=report.get("keepout_violations"),
             count=report["component_count"],
             unchanged=True,
         )
@@ -1133,23 +1231,6 @@ def dispatch(home: Path, action: str, data: Row, confirm: str | None) -> Row:
         if projects.folder_files(src.parent) != disk:
             raise ValueError("读取前后现场不一致")
         put(run / "disk.json", disk)
-        selection = None
-        if action == "inspect":
-            from .local_bindings import select_verified
-
-            selection = select_verified(
-                home,
-                action,
-                data,
-                src,
-                dict(
-                    account_uuid=live.account_uuid,
-                    project_uuid=live.project_uuid,
-                    board_uuid=live.board_uuid,
-                    pcb_doc_uuid=live.pcb_doc_uuid,
-                ),
-                env,
-            )
         from eda_agent.historical_assets.project_parser import parse_layout_board
         from eda_agent.module_engine.context_rules import build_dynamic_context
         from eda_agent.module_engine.manual_sources import ManualIndex
@@ -1220,8 +1301,44 @@ def dispatch(home: Path, action: str, data: Row, confirm: str | None) -> Row:
             project=live.project_uuid,
             count=len(live.poses),
             drc=live.drc_summary,
-            target_selected=bool(selection),
+            target_selected=False,
         )
+        if action == "inspect":
+            from .local_bindings import select_verified
+            from .local_live_ops import mechanical_evidence
+
+            if (run / "audit.json").is_file():
+                baseline_report = get(run / "audit.json")
+                result["audit"].update(
+                    geometry=baseline_report.get("geometry"),
+                    gerber_silk_clear=(baseline_report.get("ink") or {}).get("clear"),
+                    drc_summary=live.drc_summary,
+                )
+            if (run / "mechanical.json").is_file():
+                result["audit"]["mechanical_3d"] = mechanical_evidence(get(run / "mechanical.json"))
+
+            def save_inspection(selection: str | None) -> None:
+                if selection:
+                    result.update(target_selected=True, selection=selection)
+                else:
+                    result["target_note"] = target_note
+                put(run / "result.json", result)
+
+            select_verified(
+                home,
+                action,
+                data,
+                src,
+                dict(
+                    account_uuid=live.account_uuid,
+                    project_uuid=live.project_uuid,
+                    board_uuid=live.board_uuid,
+                    pcb_doc_uuid=live.pcb_doc_uuid,
+                ),
+                env,
+                save_result=save_inspection,
+            )
+            return result
         if action == "review":
             from eda_agent.module_engine.manual_sources import ManualIndex
             from eda_agent.pcb_organizer import initial_layout, routing_analysis
@@ -1263,7 +1380,7 @@ def dispatch(home: Path, action: str, data: Row, confirm: str | None) -> Row:
                 )
                 probe_options = dict(data.get("routing_probe") or {})
                 probes = []
-                if probe_options.get("enabled") is not False and plan.get("feasible"):
+                if switches["routing_probe.enabled"] and plan.get("feasible"):
                     try:
                         probes = routing_analysis.probe_priorities(
                             board,
@@ -1284,7 +1401,7 @@ def dispatch(home: Path, action: str, data: Row, confirm: str | None) -> Row:
                     routing["probe_error"] = base_routing["probe_error"]
                 capacity_options = dict(data.get("routing_capacity") or {})
                 capacity_full: Row | None = None
-                if capacity_options.get("enabled", True) is not False and plan.get("feasible"):
+                if switches["routing_capacity.enabled"] and plan.get("feasible"):
                     try:
                         from eda_agent.pcb_organizer import routing_capacity
 
@@ -1293,7 +1410,7 @@ def dispatch(home: Path, action: str, data: Row, confirm: str | None) -> Row:
                             plan.get("draft_poses") or {},
                             plan,
                             limit=int(capacity_options.get("limit", 6)),
-                            order_probe=bool(capacity_options.get("probe_order", True)),
+                            order_probe=switches["routing_capacity.probe_order"],
                             order_limit=int(capacity_options.get("order_limit", 2)),
                             order_budget=int(capacity_options.get("order_budget", 10000)),
                             order_time_s=float(capacity_options.get("order_time_s", 1.0)),
@@ -1364,10 +1481,6 @@ def dispatch(home: Path, action: str, data: Row, confirm: str | None) -> Row:
                 result["mechanical_error"] = three_d_error
             result.pop("audit", None)
             result["status"] = "只读事实检查"
-        if action == "inspect" and not selection:
-            result["target_note"] = (
-                "当前修改目标未改变；如需切换请再次执行 inspect 并传 switch_project=true"
-            )
     else:
         raise ValueError("操作尚未接通")
     put(run / "result.json", result)

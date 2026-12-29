@@ -424,7 +424,7 @@ def _schematic_references(
                     footprints[inst.uid].add(value)
                 elif attr.data.get("key") == "Device":
                     devices[inst.uid].add(value)
-                elif attr.data.get("key") in _PART_FIELDS:
+                elif attr.data.get("key") == "Value" or attr.data.get("key") in _PART_FIELDS:
                     identity[inst.uid][str(attr.data["key"])].add(value.strip())
     return (
         {u: next(iter(values)) for u, values in footprints.items() if len(values) == 1},
@@ -693,6 +693,8 @@ def extract_generic_board_from_snapshot(
                 "uid": uid,
                 "des": des,
                 "part_identity": identity_values,
+                # ECO 需独立核对图页实值，不能用 PCB 参数或库默认值代替。
+                "schematic_values": sorted(sch_identity.get(uid, {}).get("Value", set())),
                 "dev_name": dev_name,
                 "mpn": str(dev_attrs.get("Manufacturer Part") or dev_name),
                 "val": str(raw_attrs.get("Value") or dev_attrs.get("Value") or ""),

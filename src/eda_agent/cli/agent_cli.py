@@ -6,7 +6,7 @@ import json
 import sys
 from collections.abc import Callable
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, BinaryIO, Literal
 
 import typer
 from pydantic import Field, ValidationError
@@ -525,24 +525,29 @@ def _validate_destination(path: Path) -> None:
         raise ValueError("计划与响应文件须放在工程和独立布局执行证据目录之外")
 
 
-def _save_json(path: Path, data: bytes) -> None:
+def _open_json(path: Path) -> BinaryIO:
     _validate_destination(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     _validate_destination(path)
-    with path.open("xb") as stream:
+    return path.open("xb")
+
+
+def _save_json(path: Path, data: bytes) -> None:
+    with _open_json(path) as stream:
         stream.write(data)
 
 
 def _emit(
     payload: object,
-    output: Path | None = None,
+    output: Path | BinaryIO | None = None,
     *,
     stdout_payload: object | None = None,
 ) -> None:
     data = _encode(payload) if output or stdout_payload is None else b""
     if output:
         try:
-            _save_json(output, data)
+            with _open_json(output) if isinstance(output, Path) else output as stream:
+                stream.write(data)
         except (OSError, ValueError, RuntimeError) as exc:
             payload = _error(
                 "OUTPUT_ERROR",
@@ -598,6 +603,7 @@ def _invoke(
     legacy: bool = False,
     **options: Any,
 ) -> None:
+    receipt: BinaryIO | None = None
     try:
         if output:
             _check_output(output)
@@ -620,6 +626,11 @@ def _invoke(
         request = model.model_validate_json(_encode(data), strict=True)
         if output:
             _check_output(output, request)
+            try:
+                receipt = _open_json(output)
+            except (OSError, ValueError, RuntimeError) as exc:
+                _emit(_error("OUTPUT_ERROR", str(exc), str(output)))
+                return
         result = request.run()
         if isinstance(result, dict) and not legacy:
             result = {"ok": True, **result}
@@ -631,12 +642,13 @@ def _invoke(
             and tool_name in SUMMARY_TOOLS
             and detail_mode in ("summary", "decision", "tree")
         ):
-            if output:
+            if output and receipt:
                 # 完整 JSON 先落盘到 output，stdout 仅发轻量摘要并指向同一证据文件。
                 document = result
                 if tool_name == "layout_generate" and detail_mode == "summary":
                     document = {k: v for k, v in result.items() if k != "history_reuse"}
-                _save_json(output, _encode(document))
+                with receipt:
+                    receipt.write(_encode(document))
                 stdout_result = summarize_tool_payload(
                     tool_name, result, existing_evidence=output, mode=detail_mode
                 )
@@ -657,7 +669,7 @@ def _invoke(
                     else None
                 ),
             )
-        _emit(result, output, stdout_payload=stdout_result)
+        _emit(result, receipt, stdout_payload=stdout_result)
     except typer.Exit:
         raise
     except ValidationError as exc:
@@ -667,7 +679,7 @@ def _invoke(
                 "参数或契约校验失败",
                 [{"field": e["loc"], "reason": e["type"]} for e in exc.errors(include_input=False)],
             ),
-            output,
+            receipt or output,
         )
     except Exception as exc:
         from eda_agent.local_api import diagnostic
@@ -681,7 +693,10 @@ def _invoke(
         )
         if info := diagnostic(exc):
             error["diagnostic"] = info
-        _emit(error, output)
+        _emit(error, receipt or output)
+    finally:
+        if receipt is not None:
+            receipt.close()
 
 
 def _command(model: type[Tool], action: str | None = None) -> Callable[..., None]:

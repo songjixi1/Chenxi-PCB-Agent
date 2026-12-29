@@ -7,6 +7,7 @@ from typing import Any
 
 from eda_agent.eda_adapter import _live_scope
 from eda_agent.pcb_organizer._obj_mesh import OBJ_MAX_BYTES
+from eda_agent.pcb_organizer.generic_board import apply_component_pose, layout_geometry
 from eda_agent.pcb_organizer.mechanical_3d import MechanicalLimits, review_mechanical_3d
 
 from .historical_source import MAX_ARCHIVE_BYTES, read_layout_board
@@ -46,19 +47,15 @@ def _apply_candidate(board: dict[str, Any], data: dict[str, Any]) -> dict[str, A
             layer = layers[part["uid"]]
             if not isinstance(pose, list) or len(pose) != 3:
                 raise ValueError("候选翻面器件缺少位姿")
-            part = dict(
-                part,
-                layer=layer,
-                side="Top" if layer == 1 else "Bottom",
-                local_mirror_pending=layer == 2,
-            )
+        else:
+            layer = part["layer"]
         if isinstance(pose, (list, tuple)) and len(pose) == 3:
             updated_components.append(
-                {**part, "x": float(pose[0]), "y": float(pose[1]), "ang": float(pose[2])}
+                apply_component_pose(part, float(pose[0]), float(pose[1]), float(pose[2]), layer)
             )
         else:
             updated_components.append(part)
-    return {**board, "components": updated_components}
+    return layout_geometry({**board, "components": updated_components})
 
 
 def check_candidate_3d(source: Path, plan: dict[str, Any]) -> dict[str, Any]:

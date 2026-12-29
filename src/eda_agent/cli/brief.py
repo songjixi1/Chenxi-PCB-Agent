@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 Row = dict[str, Any]
+_LAYOUT_ACTIONS = {"place", "inspect", "review", "mechanical"}
 
 
 def select_fields(result: Row, paths: list[str]) -> Row:
@@ -41,6 +42,8 @@ def _eco_check(result: Row) -> Row:
         result,
         (
             "ok passed verdict components_checked kept_checked specified_supplier_count "
+            "electrical_passed schematic_pcb_consistent untouched_passed material_status "
+            "material_confirmed material_confirmation_required material_warnings "
             "component_diffs kept_pin_diffs added_pin_diffs missing_additions missing_removals "
             "unexpected_additions bidirectional_pcb_missing"
         ),
@@ -55,20 +58,149 @@ def _eco_check(result: Row) -> Row:
     return {key: _sample(value) for key, value in fields.items()}
 
 
+def _mechanical(row: Row) -> Row:
+    fields = _pick(
+        row,
+        (
+            "evidence_mode collisions_3d missing_height_designators unmodeled_designators "
+            "height_violations keepout_violations component_count error"
+        ),
+    )
+    out = {k: _sample(v) for k, v in fields.items()}
+    access = row.get("connector_access")
+    if isinstance(access, list):
+        # 先显示受阻，再显示未知，避免正常接口占满首屏。
+        def priority(item: Row) -> int:
+            if (
+                item.get("blockers")
+                or item.get("crosses_corner")
+                or item.get("risk")
+                or item.get("corridor_clear") is False
+            ):
+                return 0
+            return 2 if item.get("corridor_clear") is True else 1
+
+        out["connector_access"] = [
+            {k: _sample(v) for k, v in item.items()} for item in sorted(access, key=priority)[:3]
+        ]
+        if len(access) > 3:
+            out["connector_count"] = len(access)
+            out["blocked_count"] = sum(priority(item) == 0 for item in access)
+    elif access is not None:
+        out["connector_access"] = access
+    return out
+
+
+def _top_conflicts(audit: Row) -> list[Row]:
+    """每类先取最小净距，避免多个焊盘挤掉其他类型的冲突。"""
+    from heapq import nsmallest
+
+    samples: list[Row] = []
+    extra: list[Row] = []
+    for kind in (
+        "body_overlaps",
+        "pad_overlaps",
+        "pad_body_overlaps",
+        "oob_components",
+        "package_clearances",
+        "envelope_overlaps",
+    ):
+        hits = audit.get(kind) or []
+        if not hits:
+            continue
+        details = (h if isinstance(h, dict) else {"designator": h} for h in hits)
+        worst = nsmallest(3, details, key=lambda h: h.get("gap_mil") or 0)
+        samples.append(dict(worst[0], kind=kind))
+        extra.extend(dict(h, kind=kind) for h in worst[1:])
+        if len(samples) == 3:
+            return samples
+    for issue in audit.get("commit_blockers") or []:
+        if isinstance(issue, dict) and issue.get("kind") not in {s["kind"] for s in samples}:
+            samples.append(issue)
+            if len(samples) == 3:
+                break
+    return (samples + sorted(extra, key=lambda h: h.get("gap_mil") or 0))[:3]
+
+
+def _unverified_checks(row: Row) -> list[str]:
+    """接口检查只覆盖最近板边的二维通道，无法确认实际配对件的插拔。"""
+    pending = list(row.get("unverified") or row.get("gaps") or [])
+    coverage = row.get("coverage") or {}
+    mech = row.get("mechanical_3d") or row
+    if (
+        mech.get("collisions_3d", mech.get("collisions")) is None
+        or mech.get("evidence_mode", mech.get("evidence")) == "TRANSFORM_ESTIMATE"
+    ):
+        pending.append("原生 3D 模型未验证")
+    if (
+        mech.get("missing_height_designators")
+        or mech.get("unmodeled_designators")
+        or mech.get("missing")
+    ):
+        pending.append("部分器件缺少模型或高度")
+    if row.get("gerber_silk_clear") is None and coverage.get("silk") is not False:
+        pending.append("Gerber 丝印未验证")
+    if (not row.get("drc_summary") and coverage.get("drc") is not False) or row.get(
+        "drc_classification"
+    ) in ("MISSING", "INCOMPLETE", "NOT_REQUESTED"):
+        pending.append("真机 DRC 未核实")
+    pending.append("最近板边仅供估算，实际插拔方向与净空未验证，3D 无碰撞不代表可插拔")
+    return list(dict.fromkeys(pending))
+
+
+def _decision(row: Row, *, layout: bool = True) -> Row:
+    geo = row.get("geometry")
+    if not isinstance(geo, dict):
+        geo = {}
+    data = {**geo, **row}
+    if geo:
+        if bounds := geo.get("bounds"):
+            data.setdefault("oob_count", bounds.get("count"))
+            data.setdefault("oob_components", bounds.get("out_of_bounds"))
+        if "silk_defects" in geo:
+            data.setdefault("silkscreen_defects", geo["silk_defects"])
+        data.setdefault("connector_edge_check", geo.get("connector_edge_as_fact"))
+    for key in ("pad_body_overlap", "envelope_overlap"):
+        if isinstance(data.get(key + "s"), list):
+            data.setdefault(key + "_count", len(data[key + "s"]))
+    fields = _pick(
+        data,
+        (
+            "passed hard_passed hard_failure_reasons can_commit commit_blockers pending "
+            "oob_count body_overlap_count pad_overlap_count pad_body_overlap_count envelope_overlap_count "
+            "package_clearance_count silkscreen_defects connector_edge_passed gerber_silk_clear "
+            "drc_classification drc_summary verification_errors routes_verified"
+        ),
+    )
+    out = {k: _sample(v) for k, v in fields.items()}
+    if edge := data.get("connector_edge_check"):
+        out["connector_edge_check"] = {k: _sample(v) for k, v in edge.items()}
+        if edge.get("violations"):
+            out["connector_violations"] = _sample(edge["violations"])
+    if "mechanical_3d" in data:
+        out["mechanical_3d"] = _mechanical(data["mechanical_3d"]) if data["mechanical_3d"] else None
+    if "connector_access" in data or "collisions_3d" in data:
+        out.update(_mechanical(data))
+    if isinstance(data.get("top_conflicts"), list):
+        out["top_conflicts"] = data["top_conflicts"][:3]
+    elif conflicts := _top_conflicts(data):
+        out["top_conflicts"] = conflicts
+    if layout:
+        out["unverified"] = data.get("unverified") or _unverified_checks(data)
+    return out
+
+
 def brief(action: str, result: Row, path: Path) -> Row:
     """精简展示不改变执行、失败退出码或原始证据。缺失的检查不能推断为通过。"""
     if action in {"continue", "collaborate"} and result.get("ok"):
         from .draft_summary import draft_brief
 
         return draft_brief(result, path)
-    if action not in {
-        "inspect",
-        "review",
+    if action not in _LAYOUT_ACTIONS | {
         "schematic",
         "explore",
         "index",
         "reuse",
-        "place",
         "synthesize",
         "eco",
     }:
@@ -83,6 +215,27 @@ def brief(action: str, result: Row, path: Path) -> Row:
         "routing_advice search actual_svg planned_svg"
     )
     out.update({k: _sample(v) for k, v in _pick(result, keys).items()})
+    if action == "mechanical":
+        legacy = _pick(result, "project evidence missing collisions unchanged")
+        out.update({k: _sample(v) for k, v in legacy.items()})
+        out.update(_decision(result))
+    elif action in ("place", "inspect", "review"):
+        if any(
+            k in result
+            for k in (
+                "mechanical_3d",
+                "connector_access",
+                "connector_edge_check",
+                "hard_passed",
+                "geometry",
+                "top_conflicts",
+                "envelope_overlap_count",
+            )
+        ):
+            out.update(_decision(result))
+        else:
+            decision = _pick(result, "passed can_commit commit_blockers unverified pending")
+            out.update({k: _sample(v) for k, v in decision.items()})
     if result.get("reconcile") or result.get("phase") in ("writing", "post-save"):
         out["notice"] = "写入结果待核实，停止写入。先按原回执只读对账，禁止重发。"
     if action == "eco":
@@ -113,13 +266,27 @@ def brief(action: str, result: Row, path: Path) -> Row:
         summary = (result.get("circuit") or result).get("summary") or {}
         if isinstance(summary, dict) and summary.get("board"):
             out["board"] = summary["board"]
-    if isinstance(result.get("audit"), dict):
-        out["audit"] = _pick(
-            result["audit"], "expected checked pending blockers categories detail hard_passed"
+    audit = result.get("audit")
+    facts = result.get("facts")
+    if action in ("review", "inspect") and isinstance(facts, dict):
+        audit = dict(
+            audit or {},
+            geometry=facts.get("geometry"),
+            mechanical_3d=facts.get("mechanical"),
+            gerber_silk_clear=(facts.get("silk") or {}).get("clear"),
+            drc_summary=facts.get("drc"),
+            gaps=facts.get("gaps", []),
+            coverage=facts.get("coverage"),
         )
+    if isinstance(audit, dict):
+        out["audit"] = _pick(
+            audit, "expected checked blockers categories detail pending hard_passed"
+        )
+        if action in _LAYOUT_ACTIONS:
+            out["audit"].update(_decision(audit))
     if "live_execution" in result:
         out["live_execution"] = _pick(
-            result["live_execution"] or {}, "ok source backup_dir reopened_archive"
+            result["live_execution"] or {}, "ok status source backup_dir reopened_archive"
         )
     if result.get("reopened_drawings"):
         out["reopened_drawings"] = {
@@ -131,15 +298,12 @@ def brief(action: str, result: Row, path: Path) -> Row:
             check = _pick(
                 row,
                 (
-                    "passed hard_passed hard_failure_reasons max_xy_err_mil pose_errors non_target_drift "
-                    "netlist_preserved net_mismatches native oob_count body_overlap_count pad_overlap_count "
-                    "silkscreen_defects gerber_silk_clear exposed_copper_clear connector_edge_passed "
-                    "electrical_passed electrical_summary electrical_findings mechanical_3d drc_classification drc_summary"
+                    "max_xy_err_mil pose_errors non_target_drift netlist_preserved net_mismatches native "
+                    "exposed_copper_clear electrical_passed electrical_summary electrical_findings"
                 ),
             )
-            if row.get("connector_edge_check", {}).get("violations"):
-                check["connector_violations"] = row["connector_edge_check"]["violations"]
             out[name] = {k: _sample(v) for k, v in check.items()}
+            out[name].update(_decision(row, layout=action in _LAYOUT_ACTIONS))
             if action == "eco":
                 out[name].update(_eco_check(row))
     for key in ("planned_electrical_audit", "planned_zones", "reopened_zones"):

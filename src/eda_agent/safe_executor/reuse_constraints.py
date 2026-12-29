@@ -24,6 +24,7 @@ def _nets(names: Any, available: set[str]) -> set[str]:
 
 
 def shared_nets(data: Row, named: set[str], multi: bool) -> set[str]:
+    """返回显式共享网或单页预览沿用的端口名，后者不授予连接权限。"""
     if "shared_nets" in data:
         return _nets(data["shared_nets"], named)
     # 没有任何宿主或其他通道时，仅保留旧版单页预览中的电源端口名称。
@@ -181,7 +182,7 @@ def review_mapping(
         for src, dst in ch["net_map"].items():
             if src in shared and shared_targets.setdefault(src, dst) != dst:
                 raise ValueError(f"{src} 已明确共享，不可映射到不同通道的独立网络")
-            deliberate = src in shared or src in ch["port_map"]
+            deliberate = (explicit and src in shared) or src in ch["port_map"]
             key = dst.upper()
             if key in seen and (not deliberate or seen[key] != (src, dst, True)):
                 raise ValueError(f"{dst} 跨通道私网串接或不同来源端口意外合网")
@@ -213,7 +214,7 @@ def review_mapping(
         warnings.append("目标电压范围或回流资料缺失，请逐轨核对")
     return dict(
         explicit=explicit,
-        shared_nets=sorted(shared),
+        shared_nets=sorted(shared) if explicit else [],
         mapped_ports=usage,
         standalone_pads=terminal_risks,
         warnings=warnings,

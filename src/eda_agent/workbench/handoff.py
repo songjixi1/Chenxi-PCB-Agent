@@ -7,7 +7,7 @@ import json
 import secrets
 import sqlite3
 import sys
-from contextlib import closing
+from contextlib import closing, nullcontext
 from hashlib import sha256
 from pathlib import Path
 from typing import Any
@@ -164,18 +164,19 @@ def main() -> None:
             path = path.absolute()
             if path.exists() or not path.parent.is_dir():
                 raise ValueError("请选择现有目录中的新回执文件，尚未读取草稿")
-        result = receive(ticket, args.actor, payload)
-        if payload is None:
-            from eda_agent.cli.draft_summary import draft_brief
-
-            if path is not None:
+        with path.open("x", encoding="utf-8") if path is not None else nullcontext() as file:
+            result = receive(ticket, args.actor, payload)
+            if file is not None:
                 try:
-                    with path.open("x", encoding="utf-8") as file:
-                        file.write(dump(result) + "\n")
+                    file.write(dump(result) + "\n")
+                    file.close()
                 except OSError as exc:
                     result["output_warning"] = (
                         f"本次已读取，请保留以下完整增量。回执保存失败，{exc}"
                     )
+        if payload is None:
+            from eda_agent.cli.draft_summary import draft_brief
+
             if not args.full and "output_warning" not in result:
                 try:
                     result = draft_brief(result, path)

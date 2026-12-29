@@ -9,7 +9,7 @@ from typing import Any
 
 from .trial_board import build_board
 from .trial_corners import bevel_paths, corner_stats
-from .trial_engine import SCHEMA, run_engine, save_json
+from .trial_engine import SCHEMA, compact, run_engine, save_json
 from .trial_map import render_trials
 from .trial_pour import plane_board, pour_routes, protect_pads, signal_board
 from .trial_source import audit_pose, comparison_id, read_trial_board
@@ -238,6 +238,8 @@ def run_trials(
     sense_taps: dict[str, list[str]] | None = None,
     bridge_plan: Row | None = None,
 ) -> Row:
+    if output.suffix.lower() != ".json" or output.exists():
+        raise ValueError("请使用尚不存在的 .json 输出文件")
     _keys(
         request,
         {
@@ -288,267 +290,272 @@ def run_trials(
     ordered = [n for group in priority for n in sorted(_names(group))]
     if len(set(ordered)) != sum(len(g) for g in priority) or any(not g for g in priority):
         raise ValueError("优先级分组不能为空或包含重复网络")
-    boards: dict[Path, Row] = {}
-    bridges: dict[Path, Row] = {}
-    planned: list[Row] = []
-    identity = None
+    archives: list[Path] = []
+    names: set[str] = set()
     for option in variants:
         _keys(option, {"name", "archive", "poses", "labels", "reuse"})
         name = option["name"]
-        if (
-            not isinstance(name, str)
-            or not name.strip()
-            or len(name) > 48
-            or any(c["name"] == name for c in planned)
-        ):
+        if not isinstance(name, str) or not name.strip() or len(name) > 48 or name in names:
             raise ValueError("请提供简短且不同的方案名")
         path = Path(option.get("archive") or request["archive"]).resolve(strict=True)
-        if path not in boards:
-            boards[path] = read_trial_board(path)
-            bridges[path] = _trial_bridges(path, boards[path], bridge_plan)
-        board = boards[path]
-        if expected_source and (board["archive_sha256"], board["pcb_doc_uuid"]) != expected_source:
-            raise ValueError("磁盘工程或主板已改变，请重新读取后再试布")
-        key = comparison_id(board, fixed)
-        if identity is not None and key != identity:
-            raise ValueError("板框、物料、焊盘、板面、固定项或端点不一致，不能同组试布")
-        identity = key
-        poses = option.get("poses", {})
-        if not isinstance(poses, dict):
-            raise ValueError("poses 应为位号到绝对位姿的映射")
-        geom = build_board(board, poses, rules)
-        bridge = bridges[path]
-        if bridge["kelvin_pairs"]:
-            geom["kelvin_pairs"] = bridge["kelvin_pairs"]
-        if bridge_plan is None and bridge["bridge_legs"]:
-            # 独立 CLI 也采用功率段的试布下限，用户指定更宽时保留，不据此承诺载流。
-            from ..workbench.route_rules import _DEFAULTS
-
-            for leg in bridge["bridge_legs"]:
-                for field in ("phase_net", "shunt_net", "rail"):
-                    rule = geom["nets"][leg[field]]
-                    rule["width"] = max(rule["width"], _DEFAULTS["功率路径"][1] * 0.0254)
-        bridge["bridge_power_width_mil"] = {
-            leg[field]: round(geom["nets"][leg[field]]["width"] / 0.0254, 3)
-            for leg in bridge["bridge_legs"]
-            for field in ("phase_net", "shunt_net", "rail")
-        }
-        if profile["engine"] == "grid" and sense_taps:
-            for net, pins in sense_taps.items():
-                rule = geom["nets"][net]
-                minimum = max(
-                    geom["rules"].get("min_track", 0), geom["rules"].get("min_connection", 0)
-                )
-                tap_width = max(8 * 0.0254, minimum)
-                if rule["width"] > tap_width:
-                    rule.update(tap_pins=pins, tap_width=tap_width)
-        if profile["engine"] != "grid" and (
-            geom.get("keepouts") or any(p.get("drill_shape") for p in geom["pads"])
-        ):
-            raise ValueError("存在原始铜禁区或异形槽孔，本次请使用兼容这些约束的内置 Grid")
-        if ground and not planned and sum(p["net"] == "GND" for p in geom["pads"]) >= 2:
-            if not protect:
-                raise ValueError("GND 试铺要求 protect_smd=true")
-            pouring = True
-            spec = dict(
-                net="GND",
-                min_width_mil=rules["net_rules"]
-                .get("GND", {})
-                .get("width_mil", rules["width_mil"]),
-            )
-        _check_size(geom, budget)
-        if pouring and isinstance(spec, dict) and spec.get("net") in bridge["blocked_pour_nets"]:
-            raise ValueError(f"{spec['net']} 的开尔文取样尚未核清，暂停该网试铺")
-        if (watch | set(rules["net_rules"]) | set(ordered) | power_nets) - set(geom["nets"]):
-            raise ValueError("重点网或线宽规则包含未知网络，请核对大小写")
-        four = len(geom["layers"]) == 4
-        if four:
-            if not (ground and pouring and profile["engine"] == "grid"):
-                raise ValueError("四层只支持内置 Grid，需明确的多端 GND 作 L2 参考面")
-            if not power_nets or "GND" in power_nets:
-                raise ValueError("请用 power_nets 指定 L3 的直流电源网，不含 GND")
-        elif power_nets:
-            raise ValueError("仅四层试布需要指定 L3 电源网")
-        layout = audit_pose(board, poses, fixed, _names(option.get("labels", [])))
-        planned.append(
-            {
-                "name": name,
-                **bridge,
-                "trial_notes": geom.get("trial_notes", []),
-                "fixed_overhang": geom.get("fixed_overhang", []),
-                "board": geom,
-                "engine_board": dict(protect_pads(geom), power_nets=sorted(power_nets))
-                if four
-                else signal_board(geom, spec)
-                if pouring and ground
-                else plane_board(geom, spec)
-                if pouring
-                else protect_pads(geom)
-                if protect
-                else geom,
-                "pad_mm": _distances(geom, pairs),
-                "layout": layout,
-                "poses": poses,
-                "source_sha256": board["archive_sha256"],
-                "pcb": board["pcb_doc_uuid"],
-            }
-        )
-    if output.suffix.lower() != ".json" or output.exists():
-        raise ValueError("请使用尚不存在的 .json 输出文件")
-    folder = output.with_suffix(".trial")
-    for path in boards:
+        names.add(name)
+        archives.append(path)
         if path.suffix.lower() == ".eprj3" and output.resolve().is_relative_to(path.parent):
             raise ValueError("试布输出必须放在工程目录外")
-    folder.mkdir(exist_ok=False, parents=True)
-    show = []
-    for index, case in enumerate(planned):
-        target = folder / str(index)
-        four = len(case["board"]["layers"]) == 4
-        case["layers"] = case["board"]["layers"]
-        if priority and profile["engine"] in {"grid", "process"}:
-            board_input = case["engine_board"]
-            active = [[n for n in group if n in board_input["nets"]] for group in priority]
-            case["engine_board"] = dict(board_input, priority_groups=[g for g in active if g])
-        reuse = variants[index].get("reuse")
-        if on_stage:
-            on_stage("调用布线器")
-        data = run_engine(
-            profile,
-            case.pop("engine_board"),
-            budget,
-            target,
-            Path(reuse) if reuse else None,
-            on_batch=on_batch,
-        )
-        paths = data["paths"]
-        if on_stage:
-            on_stage("核验连通与间距")
-        if pouring:
-            if four:
-                for track in paths["tracks"]:
-                    layer, net = track["layer"], track["net"]
-                    if layer == "Inner1" or (layer == "Inner2" and net not in power_nets):
-                        raise ValueError("四层试布内层分工有误，L2 仅地铜，L3 仅分网电源线")
-                    if (
-                        layer in ("Top", "Bottom")
-                        and (net == "GND" or net in power_nets)
-                        and math.dist(track["a"], track["b"]) > 2.00001
-                    ):
-                        raise ValueError("地网或电源网外层引出超过 2 mm")
+    folder = output.with_suffix(".trial")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with output.open("x", encoding="utf-8", newline="\n") as receipt:
+        boards: dict[Path, Row] = {}
+        bridges: dict[Path, Row] = {}
+        planned: list[Row] = []
+        identity = None
+        for option, path in zip(variants, archives, strict=True):
+            name = option["name"]
+            if path not in boards:
+                boards[path] = read_trial_board(path)
+                bridges[path] = _trial_bridges(path, boards[path], bridge_plan)
+            board = boards[path]
             if (
-                ground
-                and not four
-                and any(obj["net"] == "GND" for obj in [*paths["tracks"], *paths["vias"]])
+                expected_source
+                and (board["archive_sha256"], board["pcb_doc_uuid"]) != expected_source
             ):
-                raise ValueError("仅试铺 GND 时不能返回地网走线或过孔")
-        paths, case["corners"] = _finish_angles(case["board"], paths, protect)
-        if pouring:
-            paths, report, case["pour"] = pour_routes(case["board"], paths, spec, watch)
-            if case["pour"].get("kelvin_added"):
-                case["corners"] = corner_stats(paths)
-            if ground and not four:
-                initial = len(paths["vias"])
-                added = case["pour"].get("kelvin_added")
-                paths, report, case["pour"] = stitch_ground(
-                    case["board"], paths, spec, watch, report, case["pour"]
+                raise ValueError("磁盘工程或主板已改变，请重新读取后再试布")
+            key = comparison_id(board, fixed)
+            if identity is not None and key != identity:
+                raise ValueError("板框、物料、焊盘、板面、固定项或端点不一致，不能同组试布")
+            identity = key
+            poses = option.get("poses", {})
+            if not isinstance(poses, dict):
+                raise ValueError("poses 应为位号到绝对位姿的映射")
+            geom = build_board(board, poses, rules)
+            bridge = bridges[path]
+            if bridge["kelvin_pairs"]:
+                geom["kelvin_pairs"] = bridge["kelvin_pairs"]
+            if bridge_plan is None and bridge["bridge_legs"]:
+                # 独立 CLI 也采用功率段的试布下限，用户指定更宽时保留，不据此承诺载流。
+                from ..workbench.route_rules import _DEFAULTS
+
+                for leg in bridge["bridge_legs"]:
+                    for field in ("phase_net", "shunt_net", "rail"):
+                        rule = geom["nets"][leg[field]]
+                        rule["width"] = max(rule["width"], _DEFAULTS["功率路径"][1] * 0.0254)
+            bridge["bridge_power_width_mil"] = {
+                leg[field]: round(geom["nets"][leg[field]]["width"] / 0.0254, 3)
+                for leg in bridge["bridge_legs"]
+                for field in ("phase_net", "shunt_net", "rail")
+            }
+            if profile["engine"] == "grid" and sense_taps:
+                for net, pins in sense_taps.items():
+                    rule = geom["nets"][net]
+                    minimum = max(
+                        geom["rules"].get("min_track", 0), geom["rules"].get("min_connection", 0)
+                    )
+                    tap_width = max(8 * 0.0254, minimum)
+                    if rule["width"] > tap_width:
+                        rule.update(tap_pins=pins, tap_width=tap_width)
+            if profile["engine"] != "grid" and (
+                geom.get("keepouts") or any(p.get("drill_shape") for p in geom["pads"])
+            ):
+                raise ValueError("存在原始铜禁区或异形槽孔，本次请使用兼容这些约束的内置 Grid")
+            if ground and not planned and sum(p["net"] == "GND" for p in geom["pads"]) >= 2:
+                if not protect:
+                    raise ValueError("GND 试铺要求 protect_smd=true")
+                pouring = True
+                spec = dict(
+                    net="GND",
+                    min_width_mil=rules["net_rules"]
+                    .get("GND", {})
+                    .get("width_mil", rules["width_mil"]),
                 )
-                if added:
-                    case["pour"]["kelvin_added"] = added
-                case["stitched"] = len(paths["vias"]) - initial
-            save_json(target / "fills.json", paths["fills"])
-        else:
-            report = verify_routes(case["board"], paths, protect_smd=protect)
-        if pouring and paths.get("unrouted"):
-            # 引擎未布出的支路与实心铺铜可能有不同结论，保留两种证据。
-            missed = paths["unrouted"]
-            if not isinstance(missed, list):
-                raise ValueError("外部引擎的未连通清单须为列表")
-            case["engine_open"] = [
-                [str(item.get("net", "?"))[:80], [str(pin)[:64] for pin in item["pads"][:3]]]
-                if isinstance(item, dict) and isinstance(item.get("pads"), list)
-                else [str(item)[:96], []]
-                for item in missed[:8]
-            ]
-        if not report["total_nets"]:
-            raise ValueError("无多端网络，不能评价可布通性")
-        widths: dict[str, list[str]] = {}
-        for n, override in rules["net_rules"].items():
-            widths.setdefault(str(override.get("width_mil", rules["width_mil"])), []).append(n)
-        overview = " · ".join(
-            f"{w} mil {' / '.join(names[:4])}{' 等' if len(names) > 4 else ''}"
-            for w, names in widths.items()
-        )
-        if pouring:
-            area = "L2" if four else "双面"
-            overview += (
-                f" · {spec['net']} {area}直连试铺 · 最小铜宽设定 {spec['min_width_mil']} mil"
+            _check_size(geom, budget)
+            if (
+                pouring
+                and isinstance(spec, dict)
+                and spec.get("net") in bridge["blocked_pour_nets"]
+            ):
+                raise ValueError(f"{spec['net']} 的开尔文取样尚未核清，暂停该网试铺")
+            if (watch | set(rules["net_rules"]) | set(ordered) | power_nets) - set(geom["nets"]):
+                raise ValueError("重点网或线宽规则包含未知网络，请核对大小写")
+            four = len(geom["layers"]) == 4
+            if four:
+                if not (ground and pouring and profile["engine"] == "grid"):
+                    raise ValueError("四层只支持内置 Grid，需明确的多端 GND 作 L2 参考面")
+                if not power_nets or "GND" in power_nets:
+                    raise ValueError("请用 power_nets 指定 L3 的直流电源网，不含 GND")
+            elif power_nets:
+                raise ValueError("仅四层试布需要指定 L3 电源网")
+            layout = audit_pose(board, poses, fixed, _names(option.get("labels", [])))
+            planned.append(
+                {
+                    "name": name,
+                    **bridge,
+                    "trial_notes": geom.get("trial_notes", []),
+                    "fixed_overhang": geom.get("fixed_overhang", []),
+                    "board": geom,
+                    "engine_board": dict(protect_pads(geom), power_nets=sorted(power_nets))
+                    if four
+                    else signal_board(geom, spec)
+                    if pouring and ground
+                    else plane_board(geom, spec)
+                    if pouring
+                    else protect_pads(geom)
+                    if protect
+                    else geom,
+                    "pad_mm": _distances(geom, pairs),
+                    "layout": layout,
+                    "poses": poses,
+                    "source_sha256": board["archive_sha256"],
+                    "pcb": board["pcb_doc_uuid"],
+                }
             )
-        if protect:
-            overview += " · 过孔避开贴片焊盘"
-        overview += f" · 过孔外径/钻径 {rules['via_d_mil']}/{rules['via_drill_mil']} mil"
-        if case["bridge_power_width_mil"]:
-            lower = min(case["bridge_power_width_mil"].values())
-            overview += f" · 分立桥功率段最小试布宽度 {lower:g} mil，载流待核"
-        if case.get("pour", {}).get("kelvin_guards"):
-            overview += f" · 同网试铺已避让 {len(case['pour']['kelvin_guards'])} 条取样支路"
-        if case.get("stitched"):
-            overview += f" · 接地缝合孔 {case['stitched']}"
-        if case["corners"]["remaining"] or case["corners"]["other"]:
-            overview += " · 存在残余直角或其他角度，待核"
-        stacking = "四层 · L1/L4 信号与短引出 · L2 地铜 · L3 电源走线" if four else "双层"
-        case.update(
-            conditions=f"{data['engine']['name']} · {stacking} · 网格 {budget['grid_mil']} mil · 默认线宽 {rules['width_mil']} mil · 默认净距 {rules['clearance_mil']} mil　{overview}",
-            paths=paths,
-            report=report,
-            engine=data["engine"],
-            input_id=data["id"],
-            elapsed_s=data["elapsed_s"],
-            timeout=data["meta"]["timeout"],
-            stalled=data["meta"].get("stalled", False),
-            replayed=data["replayed"],
-            hotspots=_hotspots(data, case["board"]),
-            sequence=data["meta"].get("sequence", []) if profile["engine"] == "grid" else [],
-        )
-        save_json(target / "verify.json", report)
-        save_json(
-            target / "preview.json",
-            dict(id=data["id"], paths={k: paths[k] for k in ("tracks", "vias")}),
-        )
-        brief = _brief(case)
-        if index:
-            diff = difference(planned[0], case, watch or set(report["per_net"]))
-            case["comparison"] = diff
-            brief["delta"] = (
-                [diff["delta_mm"], diff["delta_vias"]]
-                if diff["comparable"]
-                else "有未完成或冲突，仅诊断"
+        folder.mkdir(exist_ok=False, parents=True)
+        show = []
+        for index, case in enumerate(planned):
+            target = folder / str(index)
+            four = len(case["board"]["layers"]) == 4
+            case["layers"] = case["board"]["layers"]
+            if priority and profile["engine"] in {"grid", "process"}:
+                board_input = case["engine_board"]
+                active = [[n for n in group if n in board_input["nets"]] for group in priority]
+                case["engine_board"] = dict(board_input, priority_groups=[g for g in active if g])
+            reuse = variants[index].get("reuse")
+            if on_stage:
+                on_stage("调用布线器")
+            data = run_engine(
+                profile,
+                case.pop("engine_board"),
+                budget,
+                target,
+                Path(reuse) if reuse else None,
+                on_batch=on_batch,
             )
-            risks = diff.get("watch_regressions", [])
-            brief["watch_risks"] = [
-                len(risks),
-                *[[x["net"], x["mm"], x["vias"]] for x in risks[:3]],
-            ]
-        show.append(brief)
-    (folder / "view.html").write_text(render_trials(planned), encoding="utf-8")
-    short = {
-        "mode": (
-            "四层 L2 地铜、L3 分网电源试布，未写铜，非原生 DRC"
-            if four
-            else "双面直连试铺，未写铜，非原生 DRC"
-            if pouring
-            else "仅离线试布，未写铜，非原生 DRC"
-        ),
-        "cases": show,
-        "file": str(output),
-    }
-    detail = []
-    for i, case in enumerate(planned):
-        item = {k: v for k, v in case.items() if k not in {"board", "paths"}}
-        item["artifacts"] = str(folder / str(i))
-        detail.append(item)
-    save_json(
-        output,
-        {
+            paths = data["paths"]
+            if on_stage:
+                on_stage("核验连通与间距")
+            if pouring:
+                if four:
+                    for track in paths["tracks"]:
+                        layer, net = track["layer"], track["net"]
+                        if layer == "Inner1" or (layer == "Inner2" and net not in power_nets):
+                            raise ValueError("四层试布内层分工有误，L2 仅地铜，L3 仅分网电源线")
+                        if (
+                            layer in ("Top", "Bottom")
+                            and (net == "GND" or net in power_nets)
+                            and math.dist(track["a"], track["b"]) > 2.00001
+                        ):
+                            raise ValueError("地网或电源网外层引出超过 2 mm")
+                if (
+                    ground
+                    and not four
+                    and any(obj["net"] == "GND" for obj in [*paths["tracks"], *paths["vias"]])
+                ):
+                    raise ValueError("仅试铺 GND 时不能返回地网走线或过孔")
+            paths, case["corners"] = _finish_angles(case["board"], paths, protect)
+            if pouring:
+                paths, report, case["pour"] = pour_routes(case["board"], paths, spec, watch)
+                if case["pour"].get("kelvin_added"):
+                    case["corners"] = corner_stats(paths)
+                if ground and not four:
+                    initial = len(paths["vias"])
+                    added = case["pour"].get("kelvin_added")
+                    paths, report, case["pour"] = stitch_ground(
+                        case["board"], paths, spec, watch, report, case["pour"]
+                    )
+                    if added:
+                        case["pour"]["kelvin_added"] = added
+                    case["stitched"] = len(paths["vias"]) - initial
+                save_json(target / "fills.json", paths["fills"])
+            else:
+                report = verify_routes(case["board"], paths, protect_smd=protect)
+            if pouring and paths.get("unrouted"):
+                # 引擎未布出的支路与实心铺铜可能有不同结论，保留两种证据。
+                missed = paths["unrouted"]
+                if not isinstance(missed, list):
+                    raise ValueError("外部引擎的未连通清单须为列表")
+                case["engine_open"] = [
+                    [str(item.get("net", "?"))[:80], [str(pin)[:64] for pin in item["pads"][:3]]]
+                    if isinstance(item, dict) and isinstance(item.get("pads"), list)
+                    else [str(item)[:96], []]
+                    for item in missed[:8]
+                ]
+            if not report["total_nets"]:
+                raise ValueError("无多端网络，不能评价可布通性")
+            widths: dict[str, list[str]] = {}
+            for n, override in rules["net_rules"].items():
+                widths.setdefault(str(override.get("width_mil", rules["width_mil"])), []).append(n)
+            overview = " · ".join(
+                f"{w} mil {' / '.join(names[:4])}{' 等' if len(names) > 4 else ''}"
+                for w, names in widths.items()
+            )
+            if pouring:
+                area = "L2" if four else "双面"
+                overview += (
+                    f" · {spec['net']} {area}直连试铺 · 最小铜宽设定 {spec['min_width_mil']} mil"
+                )
+            if protect:
+                overview += " · 过孔避开贴片焊盘"
+            overview += f" · 过孔外径/钻径 {rules['via_d_mil']}/{rules['via_drill_mil']} mil"
+            if case["bridge_power_width_mil"]:
+                lower = min(case["bridge_power_width_mil"].values())
+                overview += f" · 分立桥功率段最小试布宽度 {lower:g} mil，载流待核"
+            if case.get("pour", {}).get("kelvin_guards"):
+                overview += f" · 同网试铺已避让 {len(case['pour']['kelvin_guards'])} 条取样支路"
+            if case.get("stitched"):
+                overview += f" · 接地缝合孔 {case['stitched']}"
+            if case["corners"]["remaining"] or case["corners"]["other"]:
+                overview += " · 存在残余直角或其他角度，待核"
+            stacking = "四层 · L1/L4 信号与短引出 · L2 地铜 · L3 电源走线" if four else "双层"
+            case.update(
+                conditions=f"{data['engine']['name']} · {stacking} · 网格 {budget['grid_mil']} mil · 默认线宽 {rules['width_mil']} mil · 默认净距 {rules['clearance_mil']} mil　{overview}",
+                paths=paths,
+                report=report,
+                engine=data["engine"],
+                input_id=data["id"],
+                elapsed_s=data["elapsed_s"],
+                timeout=data["meta"]["timeout"],
+                stalled=data["meta"].get("stalled", False),
+                replayed=data["replayed"],
+                hotspots=_hotspots(data, case["board"]),
+                sequence=data["meta"].get("sequence", []) if profile["engine"] == "grid" else [],
+            )
+            save_json(target / "verify.json", report)
+            save_json(
+                target / "preview.json",
+                dict(id=data["id"], paths={k: paths[k] for k in ("tracks", "vias")}),
+            )
+            brief = _brief(case)
+            if index:
+                diff = difference(planned[0], case, watch or set(report["per_net"]))
+                case["comparison"] = diff
+                brief["delta"] = (
+                    [diff["delta_mm"], diff["delta_vias"]]
+                    if diff["comparable"]
+                    else "有未完成或冲突，仅诊断"
+                )
+                risks = diff.get("watch_regressions", [])
+                brief["watch_risks"] = [
+                    len(risks),
+                    *[[x["net"], x["mm"], x["vias"]] for x in risks[:3]],
+                ]
+            show.append(brief)
+        (folder / "view.html").write_text(render_trials(planned), encoding="utf-8")
+        short = {
+            "mode": (
+                "四层 L2 地铜、L3 分网电源试布，未写铜，非原生 DRC"
+                if four
+                else "双面直连试铺，未写铜，非原生 DRC"
+                if pouring
+                else "仅离线试布，未写铜，非原生 DRC"
+            ),
+            "cases": show,
+            "file": str(output),
+        }
+        detail = []
+        for i, case in enumerate(planned):
+            item = {k: v for k, v in case.items() if k not in {"board", "paths"}}
+            item["artifacts"] = str(folder / str(i))
+            detail.append(item)
+        report_data = {
             "schema": SCHEMA,
             "brief": short,
             "rules": rules,
@@ -564,6 +571,6 @@ def run_trials(
             "identity": identity,
             "cases": detail,
             "view": str(folder / "view.html"),
-        },
-    )
+        }
+        receipt.write(compact(report_data) + "\n")
     return short

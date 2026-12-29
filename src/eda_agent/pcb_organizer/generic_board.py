@@ -19,6 +19,7 @@ import re
 import zipfile
 from collections import defaultdict
 from collections.abc import Iterator
+from copy import deepcopy
 from itertools import chain, combinations, pairwise
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -75,13 +76,99 @@ def _orient_bottom(part: dict[str, Any]) -> None:
             pad["copper_layers"] = copper_layers({"side": "Bottom"}, pad)
     part["side"] = "Bottom"
     part["local_mirror_pending"] = False
-    for key in ("bbox", "body_bbox", "pad_bbox"):
+    _mirror_local_geometry(part)
+
+
+def _mirror_local_geometry(part: Row) -> None:
+    """局部 X 轴反射是自身的逆。历史母版还原也使用此变换，不改库层号。"""
+    for key in ("bbox", "body_bbox", "pad_bbox", "courtyard_bbox", "envelope_bbox"):
         if box := part.get(key):
-            part[key] = [box[0], -box[3], box[2], -box[1]]
-    for pad in [*part["pads"], *part.get("holes", [])]:
-        pad["y"] = -pad["y"]
-        if "pad_angle" in pad:
-            pad["pad_angle"] = -pad["pad_angle"]
+            part[key] = type(box)((box[0], -box[3], box[2], -box[1]))
+    for item in (part, *part.get("pads", []), *part.get("holes", [])):
+        for key in ("polygon", "outline", "courtyard", "body", "envelope"):
+            points = item.get(key)
+            if not isinstance(points, (list, tuple)) or not points:
+                continue
+            if isinstance(points[0], (list, tuple)):
+                item[key] = type(points)(type(pt)((pt[0], -pt[1])) for pt in points)
+            elif isinstance(points[0], dict):
+                item[key] = type(points)(dict(pt, y=-pt["y"]) for pt in points)
+            elif len(points) == 4:
+                a, b, c, d = points
+                item[key] = (a, -d, c, -b) if isinstance(points, tuple) else [a, -d, c, -b]
+            elif len(points) >= 6 and all(isinstance(v, (int, float)) for v in points):
+                item[key] = type(points)(-v if i % 2 else v for i, v in enumerate(points))
+        if item is not part:
+            for field in ("y", "ly", "dy", "pad_angle", "hole_angle", "hole_y", "slot_y"):
+                if field in item:
+                    item[field] = -item[field]
+    for key in ("connector_direction", "entry_direction"):
+        vector = part.get(key)
+        if isinstance(vector, (list, tuple)):
+            part[key] = type(vector)((vector[0], -vector[1]))
+    entry = part.get("entry_side_at_0deg")
+    if entry in ("+y", "-y"):
+        part["entry_side_at_0deg"] = "-y" if entry == "+y" else "+y"
+        if rotations := part.get("recommended_rotation_by_edge"):
+            part["recommended_rotation_by_edge"] = {
+                edge: (angle + 180) % 360 for edge, angle in rotations.items()
+            }
+
+
+def apply_component_pose(comp: Row, x: float, y: float, ang: float, layer_id: int) -> Row:
+    """返回目标布局实例。封装 x/y 是局部量，世界坐标由目标位姿推导。"""
+    if layer_id not in (1, 2):
+        raise ValueError("布局器件只能位于顶面或底面")
+    part = deepcopy(comp)
+    bottom = layer_id == 2
+    was_bottom = comp.get("side") == "Bottom" if "side" in comp else comp.get("layer") == 2
+    flip = was_bottom != bottom
+    # 原始归档的底面实例尚未投影，铜层和位号却已经是板上的实际值。
+    projected_bottom = was_bottom and not comp.get("local_mirror_pending")
+    if bottom != projected_bottom:
+        _mirror_local_geometry(part)
+    part.update(
+        x=x,
+        y=y,
+        ang=ang,
+        layer=layer_id,
+        side="Bottom" if bottom else "Top",
+        local_mirror_pending=False,
+    )
+    # layer_id 是封装库相对层，layer 和 copper_layers 是实例的实际铜层。
+    for pad in part.get("pads", []):
+        layers = copper_layers(comp, pad)
+        if len(layers) == 1:
+            actual_bottom = (layers[0] == "Bottom") != flip
+            pad["layer"] = 2 if actual_bottom else 1
+            layers = ("Bottom" if actual_bottom else "Top",)
+        pad["copper_layers"] = layers
+    for item in (*part.get("pads", []), *part.get("holes", [])):
+        if "lx" in item and "ly" in item:
+            item.update(x=item["lx"], y=item["ly"])
+        elif "dx" in item and "dy" in item:
+            item.update(x=item["dx"], y=item["dy"])
+        if "wx" in item or "wy" in item:
+            item["wx"], item["wy"], _ = _feature_pose(item, (x, y, ang))
+        if "world_angle" in item:
+            item["world_angle"] = norm_angle(ang + item.get("pad_angle", 0))
+    silk = part.get("silkscreen")
+    if silk and "local_dy" in silk:
+        if flip:
+            silk["local_dy"] = -silk["local_dy"]
+            if silk.get("layer") in (3, 4):
+                silk["layer"] = 7 - silk["layer"]
+        dx, dy = rot_pt(silk["local_dx"], silk["local_dy"], ang)
+        old_ang = float(comp.get("ang", 0))
+        offset = silk["angle"] + (old_ang if was_bottom else -old_ang)
+        angle = norm_angle(offset + (-ang if bottom else ang))
+        silk.update(
+            x=plan_mil(x + dx),
+            y=plan_mil(y + dy),
+            angle=angle,
+            local_angle_offset=norm_angle(angle - ang),
+        )
+    return part
 
 
 def layout_geometry(board: dict[str, Any]) -> dict[str, Any]:
@@ -124,14 +211,19 @@ Row = dict[str, Any]
 def copper_layers(part: Row, pad: Row) -> tuple[str, ...]:
     if (
         pad.get("through_hole")
-        or pad.get("layer_id") == 12
+        or pad.get("is_through_hole")
+        or pad.get("layer_id") in (11, 12, "Multi")
+        or pad.get("layer") in (11, 12, "Multi")
         or pad.get("hole_w", 0) > 0
         or pad.get("hole_h", 0) > 0
     ):
         return _BOTH
     if pad.get("copper_layers"):
         return tuple(pad["copper_layers"])
-    bottom = (part.get("side") == "Bottom") != (pad.get("layer_id") == 2)
+    if pad.get("layer") in (1, 2):
+        return ("Bottom" if pad["layer"] == 2 else "Top",)
+    side = part.get("side", "Bottom" if part.get("layer") == 2 else "Top")
+    bottom = (side == "Bottom") != (pad.get("layer_id") == 2)
     return ("Bottom" if bottom else "Top",)
 
 
@@ -159,22 +251,31 @@ def _project(w: float, h: float, shape: str, angle: float) -> float:
     return (w - diameter) * c + (h - diameter) * s + diameter
 
 
-def _feature_box(pad: Row, pose: Pose, dims: tuple[float, float, str]) -> Box:
+def _feature_pose(pad: Row, pose: Pose, drill: bool = False) -> Pose:
     cx, cy, ang = pose
-    rx, ry = rot_pt(pad["x"], pad["y"], ang)
-    x, y = cx + rx, cy + ry
-    angle = ang + pad.get("pad_angle", 0)
+    px, py = pad["x"], pad["y"]
+    angle = pad.get("pad_angle", 0)
+    if drill:
+        px = pad.get("hole_x", pad.get("slot_x", px))
+        py = pad.get("hole_y", pad.get("slot_y", py))
+        angle = pad.get("hole_angle", angle)
+    rx, ry = rot_pt(px, py, ang)
+    return cx + rx, cy + ry, ang + angle
+
+
+def _feature_box(center: Pose, dims: tuple[float, float, str]) -> Box:
+    x, y, angle = center
     dx = _project(*dims, angle) / 2
     dy = _project(*dims, angle - 90) / 2
     return x - dx, y - dy, x + dx, y + dy
 
 
 def pad_world_bbox(pad: Row, cx: float, cy: float, comp_ang_deg: float) -> Box:
-    return _feature_box(pad, (cx, cy, comp_ang_deg), _dimensions(pad, False))
+    return _feature_box(_feature_pose(pad, (cx, cy, comp_ang_deg)), _dimensions(pad, False))
 
 
 def hole_world_bbox(hole: Row, cx: float, cy: float, comp_ang_deg: float) -> Box:
-    return _feature_box(hole, (cx, cy, comp_ang_deg), _dimensions(hole, True))
+    return _feature_box(_feature_pose(hole, (cx, cy, comp_ang_deg), True), _dimensions(hole, True))
 
 
 class _Feature(NamedTuple):
@@ -196,8 +297,8 @@ def physical_features(part: Row, pose: Pose) -> list[_Feature]:
     for index, pad in enumerate([*pads, *part.get("holes", [])]):
         num = str(pad.get("num") or pad.get("id") or "")
         net = str(pad.get("net") or "").strip()
-        angle = pose[2] + pad.get("pad_angle", 0)
         if index < len(pads):
+            center = _feature_pose(pad, pose)
             dims = _dimensions(pad, False)
             items.append(
                 _Feature(
@@ -205,15 +306,16 @@ def physical_features(part: Row, pose: Pose) -> list[_Feature]:
                     num,
                     net,
                     copper_layers(part, pad),
-                    _feature_box(pad, pose, dims),
+                    _feature_box(center, dims),
                     dims,
-                    angle,
+                    center[2],
                 )
             )
         if pad.get("hole_w") or pad.get("hole_h"):
             dims = _dimensions(pad, True)
+            center = _feature_pose(pad, pose, True)
             items.append(
-                _Feature("hole", num, net, _BOTH, _feature_box(pad, pose, dims), dims, angle)
+                _Feature("hole", num, net, _BOTH, _feature_box(center, dims), dims, center[2])
             )
     return items
 
@@ -877,16 +979,15 @@ def audit_silkscreen_state(
 
         side = "Bottom" if silk_layers[des] == 4 else "Top"
         for pad_label, pb in all_pads[side]:
-            if box_gap(sb, pb) < 2.0:
-                pad_hits.append({"designator": des, "pad": pad_label})
+            gap = box_gap(sb, pb)
+            if gap < 2.0:
+                pad_hits.append({"designator": des, "pad": pad_label, "gap_mil": gap})
                 break
 
         for b_des, bb in body_boxes.items():
-            if (
-                str(comps[b_des].get("side", "Top")).strip().lower() == side.lower()
-                and box_gap(sb, bb) < 0.0
-            ):
-                body_hits.append({"designator": des, "occluded_by": b_des})
+            gap = box_gap(sb, bb)
+            if str(comps[b_des].get("side", "Top")).strip().lower() == side.lower() and gap < 0.0:
+                body_hits.append({"designator": des, "occluded_by": b_des, "gap_mil": gap})
                 break
 
     silk_overlaps: list[dict[str, Any]] = []
@@ -1850,8 +1951,7 @@ def check_parallel_decoupling_layout(
         cx, cy, ang = pose
         for pad in comp["pads"]:
             if str(pad.get("net") or "").strip() == target_net:
-                rx, ry = rot_pt(float(pad["x"]), float(pad["y"]), ang)
-                return (cx + rx, cy + ry)
+                return _feature_pose(pad, pose)[:2]
         return (cx, cy)
 
     for (net_a, net_b), members in sorted(groups.items()):

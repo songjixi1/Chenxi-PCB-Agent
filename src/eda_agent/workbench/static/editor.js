@@ -69,8 +69,19 @@ function draftEngine({ $, esc, select, commit, toast, blocked, onSurfaceChange }
     button.setAttribute("aria-pressed", String(backView()));
     $("mirrorBoardLabel").textContent = backView() ? "背视" : "正视";
   }
-  const visible = (p) => view.id !== "pcb" || !$("surface").value || $("surface").value === p.side;
-  const movable = (p) => !p.fixed && !p.locked;
+  const visible = (p) => view?.id !== "pcb" || !$("surface").value || $("surface").value === p.side;
+  const movable = (p) => visible(p) && !p.fixed && !p.locked;
+  function visibleIds(ids, rows = parts) {
+    if (!ids.length || !$("surface").value) return ids;
+    const shown = new Set(rows.filter(visible).map(p => p.id));
+    return ids.filter(id => shown.has(id));
+  }
+  function followSide(side) {
+    $("surface").value = side;
+    mirrored = side === "Bottom";
+    syncMirrorButton();
+    $("coords").textContent = "";
+  }
   function projection(p) {
     const base = p.base || p;
     const mirror = base.side !== p.side;
@@ -745,6 +756,7 @@ function draftEngine({ $, esc, select, commit, toast, blocked, onSurfaceChange }
     if (!view) return;
     clearTimeout(zoomTimer);
     zoomTimer = 0;
+    if (drawnSurface !== $("surface").value) pick = visibleIds(pick);
     frame();
     paint(parts);
     if (drawnSurface !== $("surface").value) {
@@ -763,6 +775,8 @@ function draftEngine({ $, esc, select, commit, toast, blocked, onSurfaceChange }
     if (!pan && blocked()) return;
     document.activeElement?.blur();
     const id = tool === "select" ? ev.target.closest("[data-u]")?.dataset.u : null;
+    if (!pan && id && !parts.some(p => p.id === id && visible(p))) return;
+    pick = visibleIds(pick);
     const multi = ev.shiftKey || ev.ctrlKey || ev.metaKey;
     if (!pan && id && multi) return select(pick.includes(id) ? pick.filter((u) => u !== id) : [...pick, id]);
     const ids = id && !pick.includes(id) ? [id] : pick;
@@ -771,6 +785,7 @@ function draftEngine({ $, esc, select, commit, toast, blocked, onSurfaceChange }
     svg.setPointerCapture(ev.pointerId);
     drag = {
       ptr: ev.pointerId,
+      surface: $("surface").value,
       mode: pan ? "pan" : id ? "drag" : tool === "select" ? "box" : tool,
       start: pos(ev),
       base: multi ? pick : [],
@@ -844,6 +859,7 @@ function draftEngine({ $, esc, select, commit, toast, blocked, onSurfaceChange }
   }
   function up(ev) {
     if (!drag || ev.pointerId !== drag.ptr) return;
+    if (drag.surface !== $("surface").value) return cancel();
     // 最后一次移动可能被浏览器合并掉，松手位置才是用户实际落点。
     pendingMove = ev;
     flushMove();
@@ -931,15 +947,18 @@ function draftEngine({ $, esc, select, commit, toast, blocked, onSurfaceChange }
     draw();
   };
   $("surface").onchange = () => {
-    if (blocked()) return;
-    const ids = parts.filter((p) => pick.includes(p.id) && visible(p)).map((p) => p.id);
-    if (ids.length !== pick.length) select(ids);
+    const ids = visibleIds(pick);
+    if (ids.length !== pick.length && !blocked()) select(ids);
+    if (drag) return cancel();
     draw();
   };
   for (const b of document.querySelectorAll("[data-tool]")) b.onclick = () => setTool(b.dataset.tool);
   new ResizeObserver(draw).observe(svg);
   setTool(tool);
   return {
+    visible,
+    visibleIds,
+    followSide,
     get milPerPixel() { return px; },
     padXY,
     set(data) {
@@ -950,7 +969,6 @@ function draftEngine({ $, esc, select, commit, toast, blocked, onSurfaceChange }
       territoryMap = data.territoryMap;
       powerOverlay = data.powerOverlay;
       three = data.three;
-      pick = data.ids;
       zones = data.zones;
       region = data.rect;
       unit = view.unit === "mil" ? 1 / 0.0254 : 1;
@@ -960,6 +978,7 @@ function draftEngine({ $, esc, select, commit, toast, blocked, onSurfaceChange }
       measurement = data.measurement;
       ghost = data.ghost.map(transform);
       parts = view.components.map(transform);
+      pick = changed ? data.ids : visibleIds(data.ids);
       if (changed) {
         syncMirrorButton();
         const choices =
@@ -980,6 +999,16 @@ function draftEngine({ $, esc, select, commit, toast, blocked, onSurfaceChange }
     },
     get parts() {
       return parts;
+    },
+    get noteContext() {
+      const pcb = view.id === "pcb", back = backView();
+      const plane = pcb ? "PCB" : "原理图";
+      return {
+        perspective: pcb ? (back ? "back" : "front") : "schematic",
+        mirrored: back,
+        surface_filter: pcb ? $("surface").value || "All" : "All",
+        coord_convention: `屏幕向右 = ${plane} ${back ? "-" : "+"}X，向上 = ${plane} +Y`,
+      };
     },
     get viewport() {
       return { focus, zoom, net, surface: $("surface").value, mirrored };

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import secrets
 import sqlite3
 from collections.abc import Iterator
@@ -15,7 +16,7 @@ from typing import Any
 from eda_agent import __version__
 
 from .geometry import Row, read_views
-from .review import metrics, progress, project_pin, route_snapshot
+from .review import CLOSED_NOTES, metrics, progress, project_pin, route_snapshot
 
 FIELDS = ("x", "y", "angle", "side", "locked")
 RULES = [
@@ -416,7 +417,7 @@ def resume(con: sqlite3.Connection, project: Row, args: Row, actor: str) -> Row:
         first = con.execute("SELECT min(id) FROM drafts WHERE scope=?", (scope,)).fetchone()[0]
     since = args.get("since") or (reader[0] if reader else first)
     changes = difference(latest(con, scope, since)[1], draft, project)
-    todo = [n for n in draft["notes"] if n["status"] != "已处理"]
+    todo = [n for n in draft["notes"] if n["status"] not in CLOSED_NOTES]
     changed = uncommitted(project, draft)
     measures = metrics(project, draft)
     ids = (
@@ -548,6 +549,84 @@ def resume(con: sqlite3.Connection, project: Row, args: Row, actor: str) -> Row:
     )
 
 
+def _note_context(project: Row, selection: Row, body: Row) -> Row:
+    pcb = selection["view"] == "pcb"
+    perspective = body.get("perspective", "front" if pcb else "schematic")
+    if perspective not in (("front", "back") if pcb else ("schematic",)):
+        raise ValueError("批注视角与图页不符")
+    mirrored = perspective == "back"
+    if body.get("mirrored", mirrored) is not mirrored:
+        raise ValueError("批注镜像与观察视角不符")
+    layer = body.get("surface_filter") or "All"
+    if not isinstance(layer, str) or not re.fullmatch(r"All|Top|Bottom|Inner[0-9]+", layer):
+        raise ValueError("批注筛选层无效")
+    # 从视角推导方向，不能让自由文本覆盖原板坐标含义。
+    plane = "PCB" if pcb else "原理图"
+    sign = "-" if mirrored else "+"
+    index = components(project)
+    return dict(
+        perspective=perspective,
+        mirrored=mirrored,
+        surface_filter=layer if pcb else "All",
+        coord_convention=f"屏幕向右 = {plane} {sign}X，向上 = {plane} +Y",
+        target_refs=list(dict.fromkeys(index[k]["ref"] for k in selection["ids"])),
+    )
+
+
+def _note_diff(change: Row) -> Row:
+    before, after = change["before"], change["after"]
+    scale = 10 if change["id"].startswith("sch:") else 1
+    return dict(
+        change,
+        dx_mil=(after["x"] - before["x"]) * scale,
+        dy_mil=(after["y"] - before["y"]) * scale,
+        d_ang=(after["angle"] - before["angle"] + 180) % 360 - 180,
+        side_changed=before["side"] != after["side"],
+    )
+
+
+def _update_note(note: Row, update: Row, delta: list[Row], zone: Row | None) -> None:
+    status = update.get("status")
+    reason = str(update.get("reason") or "").strip()
+    if status not in ("待处理", "处理中", "已答复", "已处理", "草稿已修改", "冲突"):
+        raise ValueError("批注状态无效，已写回核实只能由独立重开核对产生")
+    if status in ("冲突", "已答复", "已处理") and not reason:
+        raise ValueError("请提供答复或冲突原因")
+    changes = [
+        d
+        for d in delta
+        if d["id"] in note["ids"] or (not note["ids"] and d["id"].startswith(note["view"] + ":"))
+    ]
+    region = zone if zone and zone["view"] == note["view"] else None
+    if status == "已处理" and update.get("kind") != "answer" and (changes or region):
+        status = "草稿已修改"
+    diff = []
+    if status == "草稿已修改":
+        diff = [_note_diff(d) for d in changes]
+        if region:
+            diff.append(dict(kind="zone", before=None, after=region))
+        if not diff:
+            raise ValueError("草稿已修改须有本次关联器件或预留区的真实变更")
+    elif status in ("已处理", "已答复"):
+        if re.search(
+            r"已(?:经)?(?!核对|确认|检查|说明|解释)[^，。；！？]*?"
+            r"(?:移|旋转|转动|翻|换面|换层|切换至|锁定|解锁|固定(?!件)|改|调整|放置|设置|新增|添加|删除|预留)"
+            r"|(?:移动|旋转|翻面|锁定|调整|修改|偏移|平移|[上下左右]移)(?:了|完成|到|至|[ +-]*[0-9])"
+            r"|位置已|已就位|已向[上下左右] *[0-9]|moved|rotated|flipped|locked",
+            reason,
+            re.I,
+        ):
+            raise ValueError("答复声称修改但没有对应变更，请提交真实草稿差异")
+        if update.get("kind") == "answer":
+            status = "已答复"
+    # 旧客户端按原字符串判断已处理，另用 kind 和 has_changes 明示纯答复。
+    for key in ("applied_revision", "verified_run", "kind"):
+        note.pop(key, None)
+    if status in ("已答复", "已处理"):
+        note["kind"] = "answer"
+    note.update(status=status, reason=reason, has_changes=bool(diff), diff=diff)
+
+
 def edit(con: sqlite3.Connection, project: Row, b: Row, *, manual: bool = False) -> Row:
     scope = project["scope"]
     rev, draft = latest(con, scope)
@@ -563,6 +642,10 @@ def edit(con: sqlite3.Connection, project: Row, b: Row, *, manual: bool = False)
         "selection",
         "zone",
         "note",
+        "perspective",
+        "mirrored",
+        "surface_filter",
+        "coord_convention",
         "restore",
         "accept",
         "reject",
@@ -627,7 +710,6 @@ def edit(con: sqlite3.Connection, project: Row, b: Row, *, manual: bool = False)
         sel = b["selection"]
         validate_region(project, sel)
         draft["selection"] = dict(view=sel["view"], ids=sel.get("ids", []), rect=sel.get("rect"))
-        actions.append("更新选区")
     if "zone" in b:
         zone = b["zone"]
         validate_region(project, zone)
@@ -644,6 +726,10 @@ def edit(con: sqlite3.Connection, project: Row, b: Row, *, manual: bool = False)
         draft["notes"].append(
             dict(
                 **draft["selection"],
+                **_note_context(project, draft["selection"], b),
+                base_revision=rev,
+                has_changes=False,
+                diff=[],
                 id=secrets.token_hex(6),
                 text=note,
                 status="待处理",
@@ -652,19 +738,23 @@ def edit(con: sqlite3.Connection, project: Row, b: Row, *, manual: bool = False)
             )
         )
         actions.append("批注 · " + note)
+    if changes:
+        apply_changes(project, draft, changes, manual=manual and "accept" not in b)
+        actions.append(f"编辑 {len(changes)} 件")
+    delta = difference(latest(con, scope)[1], draft, project) if changes or "restore" in b else []
+    new_zone = draft["zones"][-1] if "zone" in b else None
+    if new_zone and new_zone in draft["zones"][:-1]:
+        new_zone = None
     affected = []
+    updated: list[Row] = []
     for u in updates:
-        n = next((v for v in draft["notes"] if v["id"] == u["id"]), None)
-        reason = str(u.get("reason") or "").strip()
-        if (
-            not n
-            or u["status"] not in {"待处理", "处理中", "已处理", "冲突"}
-            or (u["status"] in {"冲突", "已处理"} and not reason)
-        ):
-            raise ValueError("批注不存在或缺少处理结果、冲突原因")
-        n.update(status=u["status"], reason=reason)
+        n = next((v for v in draft["notes"] if v["id"] == u.get("id")), None)
+        if not n or n in updated:
+            raise ValueError("批注不存在或重复更新")
+        _update_note(n, u, delta, new_zone)
+        updated.append(n)
         affected.extend(n["ids"])
-        actions.append(n["status"] + " · " + n["text"] + " " + reason)
+        actions.append(n["status"] + " · " + n["text"] + " " + n["reason"])
     if b.get("evidence"):
         for item in b["evidence"]:
             if not isinstance(item, dict) or not all(
@@ -677,20 +767,28 @@ def edit(con: sqlite3.Connection, project: Row, b: Row, *, manual: bool = False)
             draft.setdefault("evidence", []).append(dict(item, actor=actor))
             affected.extend(k for k, c in components(project).items() if c["ref"] in refs)
             actions.append(str(item["source"]) + " · " + str(item["finding"]))
-    if changes:
-        apply_changes(project, draft, changes, manual=manual and "accept" not in b)
-        actions.append(f"编辑 {len(changes)} 件")
     if not actions:
-        raise ValueError("无草稿动作")
-    delta = difference(latest(con, scope)[1], draft, project)
+        if "selection" not in b:
+            raise ValueError("无草稿动作")
+        # 选区供页面和模型接续使用，单独更新不创建撤销节点或使候选、试布过期。
+        con.execute(
+            "UPDATE drafts SET draft=json_set(draft,'$.selection',json(?)) WHERE scope=? AND id=?",
+            (dump(draft["selection"]), scope, rev),
+        )
+        if manual:
+            return state(con, project)
+        return dict(ok=True, revision=rev, scope=scope, changes=[], notes=draft["notes"])
     if project.get("write_status") and (delta or b.get("zone")):
         project["write_status"] = "草稿有更改"
         con.execute("UPDATE projects SET data=? WHERE scope=?", (dump(project), scope))
     new = save_draft(con, scope, draft)
-    for n in draft["notes"]:
-        if not n["revision"]:
-            n["revision"] = new
-            con.execute("UPDATE drafts SET draft=? WHERE id=?", (dump(draft), new))
+    if "note" in b:
+        draft["notes"][-1]["revision"] = new
+    for n in updated:
+        if n["has_changes"]:
+            n["applied_revision"] = new
+    if updated or "note" in b:
+        con.execute("UPDATE drafts SET draft=? WHERE id=?", (dump(draft), new))
     ids = [v["id"] for v in delta] or affected or draft["selection"]["ids"]
     event(
         con,
@@ -705,8 +803,8 @@ def edit(con: sqlite3.Connection, project: Row, b: Row, *, manual: bool = False)
         status=next(
             (
                 status
-                for status in ("冲突", "处理中", "待处理", "已处理")
-                if any(u["status"] == status for u in updates)
+                for status in ("冲突", "处理中", "待处理", "草稿已修改", "已答复", "已处理")
+                if any(u["status"] == status for u in updated)
             ),
             "完成",
         ),
@@ -781,6 +879,17 @@ def manufacturing_issues(folder: Path, project: Row) -> list[Row]:
                     )
                 )
     return rows
+
+
+def _readback_matches(change: Row, incoming: dict[str, Row], zones: list[Row]) -> bool:
+    after = change["after"]
+    if change.get("kind") == "zone":
+        return after["view"] == "pcb" and any(
+            z["name"] == after["text"] and z["box_mil"] == after["rect"] for z in zones
+        )
+    # 必须比较独立实读值。合并后的草稿可能仍保留尚未写入的位姿。
+    part = incoming.get(change["id"])
+    return bool(part and part["ref"] == change["ref"] and all(part[k] == after[k] for k in FIELDS))
 
 
 def attach_readback(home: Path, scope: str, run_id: str) -> Row:
@@ -906,6 +1015,16 @@ def attach_readback(home: Path, scope: str, run_id: str) -> Row:
         project["write_status"] = (
             "实读已核对" if result.get("ok") and check["passed"] else "已写入待核"
         )
+        if project["write_status"] == "实读已核对":
+            zones = (result.get("reopened_zones") or {}).get("zones", [])
+            for note in draft["notes"]:
+                if (
+                    note["status"] == "草稿已修改"
+                    and note.get("applied_revision")
+                    and note.get("diff")
+                    and all(_readback_matches(d, incoming, zones) for d in note["diff"])
+                ):
+                    note.update(status="已写回核实", verified_run=run_id)
         if not con.execute("SELECT 1 FROM snapshots WHERE scope=?", (scope,)).fetchone():
             con.execute(
                 "INSERT INTO snapshots VALUES(?,?,?)",

@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 import sys
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
 
@@ -122,6 +123,8 @@ def _trial_cli(parser: argparse.ArgumentParser, args: argparse.Namespace) -> Non
     if not args.output_file or bool(args.input_file) == bool(args.raw_json):
         parser.error("需要 --output-file 新回执.json 和一个输入请求")
     try:
+        if args.output_file.exists() or args.output_file.is_symlink():
+            raise ValueError("试布回执已存在，请指定新文件")
         req = _read_json_file(args.input_file) if args.input_file else json.loads(args.raw_json)
         if args.router_config:
             profile = _read_json_file(args.router_config)
@@ -131,7 +134,7 @@ def _trial_cli(parser: argparse.ArgumentParser, args: argparse.Namespace) -> Non
             profile = resolve_router(installed_home(_default_home()), args.router or "")
         if not isinstance(profile, dict) or not isinstance(req, dict):
             raise ValueError("引擎配置与试布请求均须为对象")
-        result = run_trials(req, profile, args.output_file.resolve())
+        result = run_trials(req, profile, args.output_file.absolute())
     except (KeyError, OSError, ValueError, TypeError, IndexError, OverflowError) as exc:
         parser.error(f"离线试布失败：{exc}")
     sys.stdout.buffer.write((compact(result) + "\n").encode("utf-8"))
@@ -185,6 +188,8 @@ def main() -> None:
         )
     management.add_argument("--export-grid", type=Path, help="导出可编辑的内置布线器至空目录")
     args = parser.parse_args()
+    if args.execute and args.dry_run:
+        parser.error("--execute 和 --dry-run 不能同时使用")
     queries = args.field or args.ref or args.net
     if queries and args.action != "show":
         parser.error("--field、--ref 和 --net 仅用于 show，不触发任何工程动作")
@@ -225,7 +230,12 @@ def main() -> None:
     if args.brief and not args.output_file:
         parser.error("--brief 须指定 --output-file 保留完整证据")
 
-    from eda_agent.local_api import execute_local
+    with ExitStack() as stack:
+        _execute(args, stack)
+
+
+def _execute(args: argparse.Namespace, stack: ExitStack) -> None:
+    from eda_agent.local_api import execute_local, parse_switches
     from eda_agent.safe_executor.local_text_maps import (
         build_error_fix_hint,
         build_llm_guidance,
@@ -233,28 +243,33 @@ def main() -> None:
 
     default_home = _default_home()
     data: dict[str, Any] = {}
-    target: Path | None = None
+    receipt = None
     try:
         from eda_agent.safe_executor.local_bindings import installed_home
 
-        # 在接续游标或工程发生变化前检查输出目录，避免用户因缺少回执误重发。
+        # 先占用回执路径，执行后只写入同一文件句柄。
         if args.output_file:
-            path = args.output_file.resolve()
-            path.parent.mkdir(parents=True, exist_ok=True)
-            if path.is_dir():
+            target = Path(args.output_file).absolute()
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if target.is_dir():
                 raise ValueError("输出文件路径指向目录，尚未执行请求")
-            target = path
+            try:
+                receipt = stack.enter_context(target.open("x", encoding="utf-8"))
+            except FileExistsError as exc:
+                raise ValueError("回执已存在，请指定新文件，尚未执行请求") from exc
 
         home = installed_home(default_home)
         if args.input_file:
             loaded = _read_json_file(args.input_file)
             if not isinstance(loaded, dict):
                 raise ValueError("请求须为 JSON 对象")
+            parse_switches(loaded)
             data.update(loaded)
         if args.raw_json:
             inline = json.loads(args.raw_json)
             if not isinstance(inline, dict):
                 raise ValueError("--json 参数须为 JSON 对象")
+            parse_switches(inline)
             data.update(inline)
         data = _normalize_request_aliases(args.action, data)
         if args.source:
@@ -271,10 +286,10 @@ def main() -> None:
             data["page_name"] = args.page_name
         if args.inspect_only:
             data["inspect_only"] = True
-        if args.execute and not args.dry_run:
-            data["execute"] = True
-        elif args.dry_run:
+        if args.dry_run:
             data["execute"] = False
+        elif args.execute:
+            data["execute"] = True
         if args.switch_project:
             data["switch_project"] = True
         if args.switch_library:
@@ -286,6 +301,8 @@ def main() -> None:
         result = execute_local(home.resolve(), args.action, data, args.confirm)
         if isinstance(result, dict) and "llm_guidance" not in result:
             result = dict(result, llm_guidance=build_llm_guidance(args.action, result))
+            if result.get("phase") == "preflight" and "fix_hint" in result["llm_guidance"]:
+                result.setdefault("fix_hint", result["llm_guidance"]["fix_hint"])
     except Exception as exc:
         result = dict(
             ok=False,
@@ -295,9 +312,10 @@ def main() -> None:
         )
     failed = result.get("ok") is False
     payload = json.dumps(result, ensure_ascii=False, indent=2) + "\n"
-    if target:
+    if receipt is not None:
         try:
-            target.write_text(payload, "utf-8")
+            with receipt:
+                receipt.write(payload)
         except OSError as exc:
             # 操作已经返回，保留原始结果与退出状态，不把输出故障解释成操作失败。
             result["output_warning"] = f"回执文件写入失败，以下为原始操作结果，请勿自动重发。{exc}"

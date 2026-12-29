@@ -542,6 +542,16 @@ def design_voltage_divider(spec: Row) -> Row:
     )
 
 
+def allowed_host_names(spec: Row) -> set[str]:
+    """仅接受显式网名数组，避免把字符串逐字符解释为授权。"""
+    allowed = spec.get("allowed_host_nets", [])
+    if not isinstance(allowed, list) or any(
+        not isinstance(n, str) or not n or n != n.strip() for n in allowed
+    ):
+        raise ValueError("allowed_host_nets 须为非空网名组成的数组")
+    return set(allowed)
+
+
 def build_subcircuit_blueprint(
     spec: Row,
     *,
@@ -557,9 +567,25 @@ def build_subcircuit_blueprint(
         raise ValueError("子电路蓝图须提供非空 components 列表")
 
     host_comp_map = host_components or {}
-    host_net_map = host_nets or {}
-    allowed_shared_nets = set(str(n) for n in (spec.get("allowed_host_nets") or []))
-    private_nets = set(str(n) for n in (spec.get("private_nets") or []))
+    host_names = set(host_nets or {})
+    host_pins: dict[tuple[str, str], str] = {}
+    for des, host_part in host_comp_map.items():
+        for pin, existing in (host_part.get("pin_nets") or {}).items():
+            host_pins[des, str(pin)] = str(existing or "")
+            if existing:
+                host_names.add(str(existing))
+    for host_net, endpoints in (host_nets or {}).items():
+        for endpoint in endpoints:
+            ref, _, number = endpoint.rpartition(".")
+            if ref and number and host_pins.setdefault((ref, number), host_net) != host_net:
+                raise ValueError(f"宿主引脚 {endpoint} 的网络基线冲突")
+    host_keys = {n.casefold() for n in host_names}
+    host_refs = host_comp_map.keys() | {ref for ref, _ in host_pins}
+    if len(host_keys) != len(host_names):
+        raise ValueError("宿主存在仅大小写不同的网络，不能确定对应关系")
+    allowed = allowed_host_names(spec)
+    allowed_shared_nets = {n.casefold() for n in allowed}
+    private_nets = {str(n).casefold() for n in (spec.get("private_nets") or [])}
     external_ports = set(str(n) for n in (spec.get("external_ports") or []))
 
     designator_conflicts: list[str] = []
@@ -573,6 +599,8 @@ def build_subcircuit_blueprint(
     normalized_parts: list[Row] = []
     expected_pin_nets: dict[str, dict[str, str]] = {}
     net_endpoints: dict[str, list[str]] = {}
+    reuse_owners: dict[str, set[str]] = {}
+    isolated: set[str] = set()
 
     for idx, part in enumerate(raw_parts):
         if not isinstance(part, dict):
@@ -583,7 +611,7 @@ def build_subcircuit_blueprint(
         if des.casefold() in seen_designators:
             designator_conflicts.append(f"蓝图内部重复位号：{des}")
         seen_designators.add(des.casefold())
-        if des in host_comp_map:
+        if des in host_refs:
             designator_conflicts.append(f"位号 {des} 与现有宿主工程器件重号")
 
         pins = part.get("pins")
@@ -591,6 +619,8 @@ def build_subcircuit_blueprint(
             wiring_issues.append(f"器件 {des} 缺少引脚网络定义 pins")
             pins = {}
         clean_pins: dict[str, str] = {}
+        reuse_run = part.get("reuse_run")
+        shared_ports = {n.casefold() for n in part.get("shared_ports", [])}
         for pnum, pnet in pins.items():
             net_str = str(pnet or "").strip()
             pnum_str = str(pnum).strip()
@@ -599,6 +629,11 @@ def build_subcircuit_blueprint(
                 continue
             clean_pins[pnum_str] = net_str
             net_endpoints.setdefault(net_str, []).append(f"{des}.{pnum_str}")
+            if reuse_run:
+                net_key = net_str.casefold()
+                reuse_owners.setdefault(net_key, set()).add(reuse_run)
+                if net_key not in shared_ports:
+                    isolated.add(net_key)
 
         expected_pin_nets[des] = clean_pins
         supplier = str(part.get("supplier_part") or "").strip()
@@ -633,6 +668,11 @@ def build_subcircuit_blueprint(
             )
         )
 
+    # 多条复用记录合成时，某一路的显式授权不能代替其余各路授权。
+    for net_key in sorted(isolated):
+        if len(reuse_owners[net_key]) > 1:
+            net_conflicts.append(f"不同复用记录的网络 {net_key} 未逐路声明共享")
+
     # 校验宿主端连接目标（如主控 ADC 引脚、电池电源端、地）
     host_targets: list[Row] = []
     for raw_link in spec.get("host_pin_links") or []:
@@ -652,7 +692,6 @@ def build_subcircuit_blueprint(
             continue
         expected_pin_nets[h_des][h_pin] = h_net
         net_endpoints.setdefault(h_net, []).append(f"{h_des}.{h_pin}")
-        allowed_shared_nets.add(h_net)
         if host_comp_map:
             comp = host_comp_map.get(h_des)
             if comp is None:
@@ -661,27 +700,39 @@ def build_subcircuit_blueprint(
                 comp_pins = comp.get("pin_nets") or {}
                 if comp_pins and h_pin not in comp_pins:
                     wiring_issues.append(f"宿主器件 {h_des} 不存在引脚 {h_pin}")
-                elif comp_pins and comp_pins.get(h_pin) and comp_pins[h_pin] != h_net:
-                    net_conflicts.append(
-                        f"宿主引脚 {h_des}.{h_pin} 当前已接网络 {comp_pins[h_pin]}，与目标网络 {h_net} 冲突"
-                    )
+        current = host_pins.get((h_des, h_pin))
+        if current and current.casefold() != h_net.casefold():
+            net_conflicts.append(
+                f"宿主引脚 {h_des}.{h_pin} 当前已接网络 {current}，与目标网络 {h_net} 冲突"
+            )
         page_hint = {k: str(raw_link[k]) for k in ("page_uuid", "page_name") if raw_link.get(k)}
         host_targets.append(dict(designator=h_des, pin=h_pin, net=h_net, **page_hint))
 
-    # 检查同名异义与意外合网：私有网不得与宿主已有网同名；未声明共享的普通网不得撞宿主网。
-    for net, endpoints in sorted(net_endpoints.items()):
-        if net in private_nets and net in host_net_map:
+    # 宿主基线只参与重开核验，不计入新增端点或待绘制的引脚。
+    for (des, pin), existing in host_pins.items():
+        expected_pin_nets.setdefault(des, {}).setdefault(pin, existing)
+
+    wire_names = {
+        str(w.get("net") or "").strip()
+        for w in spec.get("preserved_wires") or []
+        if isinstance(w, dict)
+    }
+    for net in sorted(net_endpoints.keys() | (wire_names - {""})):
+        key = net.casefold()
+        if key not in host_keys:
+            continue
+        if key in private_nets:
             net_conflicts.append(f"私有网络 {net} 与宿主已有网络同名，存在意外合网风险")
-        elif (
-            host_net_map
-            and net in host_net_map
-            and net not in allowed_shared_nets
-            and net.upper() not in ("GND", "AGND", "DGND", "PGND")
-        ):
+        elif key not in allowed_shared_nets:
             net_conflicts.append(
                 f"新建网络 {net} 与宿主已有网络同名但未在 allowed_host_nets 中声明共享（同名异义/意外合网风险）"
             )
-        if len(endpoints) < 2 and net not in allowed_shared_nets and net not in external_ports:
+    for net, endpoints in sorted(net_endpoints.items()):
+        if (
+            len(endpoints) < 2
+            and net.casefold() not in allowed_shared_nets
+            and net not in external_ports
+        ):
             wiring_issues.append(f"网络 {net} 仅有一个端点 {endpoints}，可能存在漏接")
 
     # 检查同蓝图内任意两颗器件是否坐标完全重合/过近（防止引脚导线在嘉立创中物理叠加串网）
@@ -710,12 +761,16 @@ def build_subcircuit_blueprint(
             )
     blockers = designator_conflicts + net_conflicts + wiring_issues
     return dict(
-        ok=True,
+        # 仅缺料的预览仍可供个人收藏，落图始终要求 validated。
+        ok=not net_conflicts,
         validated=not blockers,
         name=name,
         components=normalized_parts,
         preserved_wires=raw_preserved_wires,
         host_pin_links=host_targets,
+        allowed_host_nets=sorted(allowed),
+        private_nets=sorted(spec.get("private_nets") or []),
+        external_ports=sorted(external_ports),
         expected_pin_nets=expected_pin_nets,
         expected_net_endpoints=net_endpoints,
         designator_conflicts=designator_conflicts,
@@ -749,7 +804,7 @@ def verify_synthesized_readback(
             exp_cf = exp_net.casefold()
             expected_by_net.setdefault(exp_cf, set()).add(key)
             sch_info = actual_schematic_pins.get(key)
-            if not sch_info or not sch_info.get("touched"):
+            if not sch_info or (exp_net and not sch_info.get("touched")):
                 schematic_missing.append(
                     dict(
                         designator=des,
@@ -758,10 +813,20 @@ def verify_synthesized_readback(
                         issue="SCHEMATIC_UNCONNECTED",
                     )
                 )
+            elif not exp_net:
+                if sch_info.get("touched") or sch_info.get("nets"):
+                    schematic_mismatch.append(
+                        dict(
+                            designator=des,
+                            pin=str(pin_num),
+                            expected_net="",
+                            issue="UNEXPECTED_CONNECTION",
+                        )
+                    )
             else:
                 actual_nets = [str(n) for n in (sch_info.get("nets") or []) if str(n)]
                 actual_cfs = {n.casefold() for n in actual_nets}
-                if exp_cf not in actual_cfs:
+                if actual_cfs != {exp_cf}:
                     schematic_mismatch.append(
                         dict(
                             designator=des,
@@ -816,6 +881,21 @@ def verify_synthesized_readback(
                         )
                     )
 
+    # 未列入蓝图或宿主基线的端点不得接入已核验网络。
+    expected_keys = {k for endpoints in expected_by_net.values() for k in endpoints}
+    for key, info in actual_schematic_pins.items():
+        if key not in expected_keys:
+            for name in info.get("nets") or []:
+                if str(name).casefold() in expected_by_net:
+                    unexpected_merges.append(
+                        dict(actual_net=name, endpoint=key, issue="UNEXPECTED_NET_MERGE")
+                    )
+    for key, name in (actual_pcb_pins or {}).items():
+        if key not in expected_keys and name and name.casefold() in expected_by_net:
+            pcb_sync_mismatch.append(
+                dict(endpoint=key, actual_pcb_net=name, issue="UNEXPECTED_NET_MERGE")
+            )
+
     for actual_net, exp_set in sorted(actual_net_to_expected_nets.items()):
         if len(exp_set) > 1:
             unexpected_merges.append(
@@ -830,7 +910,7 @@ def verify_synthesized_readback(
     pcb_sync_ok = actual_pcb_pins is not None and not pcb_sync_mismatch
     unrouted = sorted(set(pcb_unrouted_nets or []))
     return dict(
-        ok=True,
+        ok=schematic_ok and (actual_pcb_pins is None or pcb_sync_ok),
         schematic_wiring_passed=schematic_ok,
         pcb_sync_passed=pcb_sync_ok if actual_pcb_pins is not None else None,
         pcb_routing_status="UNROUTED_ONLY"

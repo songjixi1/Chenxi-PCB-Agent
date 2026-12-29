@@ -114,7 +114,7 @@ def draft_brief(result: Row, path: Path | None = None) -> Row:
         out["expand"] = (
             "原读取命令加 --full 查详情。需保留同一次增量时，在首次读取时加 --output-file 新回执.json。"
         )
-    if "notes" in result and "todo" not in out:
+    if "notes" in result:
         # 协作回执还需要确认已处理的批注和理由，不能只留下一批待办。
         out["notes"] = result["notes"]
     if "manual" in result:

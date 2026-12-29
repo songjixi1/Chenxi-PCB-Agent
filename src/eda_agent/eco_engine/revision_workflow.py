@@ -14,16 +14,23 @@ from __future__ import annotations
 import json
 import re
 from collections import defaultdict
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
 from eda_agent.circuit_composer.circuit_synthesis import build_subcircuit_blueprint
 from eda_agent.historical_assets.project_parser import parse_layout_board
 from eda_agent.module_engine.context_rules import build_dynamic_context
+from eda_agent.module_engine.hierarchy import resolve_module_ref
 from eda_agent.module_engine.manual_sources import ManualIndex
 
 from .annotation import NATIVE_ECO_FRAMES_JS, archived_sheets, plan_added_frames
-from .component_checks import check_components, protected_parts
+from .component_checks import (
+    MATERIAL_KEYS,
+    check_components,
+    check_value_edits,
+    protected_parts,
+)
 
 Row = dict[str, Any]
 _ANON_NET_RE = re.compile(r"^\$\d+N\d+$")
@@ -65,6 +72,16 @@ def extract_board_endpoints(board: Row) -> dict[tuple[str, str], Row]:
     return endpoints
 
 
+def _references(spec: Row, field: str) -> Sequence[str]:
+    refs = spec.get(field, ())
+    if isinstance(refs, (str, bytes, bytearray)) or not isinstance(refs, Sequence):
+        raise ValueError(f"{field} 必须是非空字符串组成的列表")
+    for index, ref in enumerate(refs):
+        if not isinstance(ref, str) or not ref.strip():
+            raise ValueError(f"{field}[{index}] 必须为非空字符串")
+    return refs
+
+
 def plan_eco_revision(
     archive_path: Path,
     spec: Row,
@@ -82,38 +99,35 @@ def plan_eco_revision(
     )
 
     comps_by_des: dict[str, Row] = {str(c["des"]): c for c in board.get("components", [])}
-    comps_by_uid: dict[str, Row] = {str(c["uid"]): c for c in board.get("components", [])}
+    des_by_uid = {str(c["uid"]): str(c["des"]) for c in board.get("components", [])}
     power_rails = set(str(n) for n in (ctx.get("board", {}).get("power_rails") or []))
     ground_nets = set(str(n) for n in (ctx.get("board", {}).get("ground_nets") or []))
     shared_rail_names = power_rails | ground_nets
 
     # 1. 解析目标删除清单与显式保护清单
     requested_remove: set[str] = set(str(d) for d in (spec.get("remove_components") or []))
-    remove_modules = set(str(m) for m in (spec.get("remove_modules") or []))
-    if remove_modules:
-        for mod in ctx.get("modules", []):
-            if (
-                str(mod.get("module_id")) in remove_modules
-                or str(mod.get("anchor_designator")) in remove_modules
-            ):
-                for uids in (mod.get("sub_groups") or {}).values():
-                    for uid in uids:
-                        if uid in comps_by_uid:
-                            requested_remove.add(str(comps_by_uid[uid]["des"]))
+    explicit_keep: set[str] = set()
+    for field in ("keep_components", "protected_components"):
+        for des in _references(spec, field):
+            if des not in comps_by_des:
+                raise ValueError(f"{field} 指定的保护器件 {des!r} 在原工程中不存在")
+            explicit_keep.add(des)
 
-    explicit_keep: set[str] = set(str(d) for d in (spec.get("keep_components") or []))
-    explicit_keep.update(str(d) for d in spec.get("protected_components") or [])
-    keep_modules = set(str(m) for m in (spec.get("keep_modules") or []))
-    if keep_modules:
-        for mod in ctx.get("modules", []):
-            if (
-                str(mod.get("module_id")) in keep_modules
-                or str(mod.get("anchor_designator")) in keep_modules
-            ):
-                for uids in (mod.get("sub_groups") or {}).values():
-                    for uid in uids:
-                        if uid in comps_by_uid:
-                            explicit_keep.add(str(comps_by_uid[uid]["des"]))
+    for field, targets in (
+        ("remove_modules", requested_remove),
+        ("keep_modules", explicit_keep),
+        ("protected_modules", explicit_keep),
+    ):
+        for ref in _references(spec, field):
+            # 仅查询允许按普通成员位号定位，避免将单件误扩为整模块删除。
+            module = resolve_module_ref(ctx.get("modules", []), ref)
+            members = {uid for group in module.get("sub_groups", {}).values() for uid in group}
+            if not members:
+                raise ValueError(f"{field} 指定的模块 {ref!r} 缺少成员")
+            for uid in members:
+                if uid not in des_by_uid:
+                    raise ValueError(f"{field} 指定的模块 {ref!r} 在原板上找不到成员 {uid!r}")
+                targets.add(des_by_uid[uid])
 
     missing_targets = sorted(d for d in requested_remove if d not in comps_by_des)
     if missing_targets:
@@ -228,8 +242,8 @@ def plan_eco_revision(
     before_endpoints = extract_board_endpoints(board)
     expected_endpoints: dict[tuple[str, str], Row] = {}
     removed_uids = {str(comps_by_des[d]["uid"]) for d in removed_des}
-    normalized_value_edits: list[Row] = []
-    value_edits: dict[str, tuple[str, str]] = {}
+    baseline = protected_parts(board, kept_des)
+    value_edits: dict[str, Row] = {}
     for e in spec.get("value_edits") or []:
         des = str(e["designator"])
         after_v = str(e.get("after") if e.get("after") is not None else e.get("value") or "")
@@ -240,20 +254,34 @@ def plan_eco_revision(
         )
         if des not in post_remove_comps or des in value_edits or not after_v.strip():
             add_blockers.append(f"改值目标不存在、重复或改后值为空：{des}")
-        value_edits[des] = (before_v, after_v)
-        normalized_value_edits.append(dict(designator=des, before=before_v, after=after_v))
+        edit = dict(designator=des, before=before_v, after=after_v)
+        for key in MATERIAL_KEYS:
+            value = e.get(key)
+            if value is not None and not isinstance(value, str):
+                add_blockers.append(f"{des} 的 {key} 必须为字符串")
+            elif value and value.strip():
+                edit[key] = value.strip()
+        value_edits[des] = edit
+
+    checks = check_value_edits(list(value_edits.values()), baseline, baseline, planning=True)
+    for record in checks["value_edits"]:
+        if not record["electrical_passed"]:
+            add_blockers.append(
+                f"改值前核对失败：{record['designator']} 当前值 {record['pcb_value']} "
+                f"与预期原值 {record['before']} 不符"
+            )
+        if not record["schematic_pcb_consistent"]:
+            add_blockers.append(f"{record['designator']} 改前图板参数不一致或缺失")
 
     for (uid, pin), row in before_endpoints.items():
         if uid in removed_uids:
             continue
         new_row = dict(row, state="KEPT")
         if row["designator"] in value_edits:
-            before_v, after_v = value_edits[row["designator"]]
-            if row["value"] and row["value"] != before_v:
-                add_blockers.append(
-                    f"改值前核对失败：{row['designator']} 当前值 {row['value']} 与预期原值 {before_v} 不符"
-                )
-            new_row["value"] = after_v
+            edit = value_edits[row["designator"]]
+            new_row["value"] = edit["after"]
+            if "mpn" in edit:
+                new_row["mpn"] = edit["mpn"]
             new_row["state"] = "MODIFIED"
         expected_endpoints[(uid, pin)] = new_row
 
@@ -317,11 +345,12 @@ def plan_eco_revision(
         remove_components=removed_des,
         remove_uids=sorted(removed_uids),
         keep_components=kept_des,
-        protected_parts=protected_parts(board, kept_des),
+        protected_parts=baseline,
+        untouched_passed=None,
         shared_nets_preserved=shared_nets_preserved,
         freed_connections=freed_connections,
         fully_removed_nets=fully_removed_nets,
-        value_edits=normalized_value_edits,
+        **checks,
         release_host_pins=release_host_pins,
         add_blueprint=add_blueprint,
         partition_frames=plan_added_frames(add_blueprint, spec)
@@ -637,20 +666,33 @@ def verify_eco_archive(plan: Row, archive: Path) -> Row:
             (uid, pin): row for key, row in plan[field].items() for uid, pin in [key.split("::", 1)]
         }
 
+    expected = endpoints("expected_endpoints")
+    edited = {e["designator"] for e in plan.get("value_edits") or []}
+    # 改值件按实例独立核查，避免逐脚字符串比较误报等值标注或合法换料。
+    for key, row in expected.items():
+        if row["designator"] in edited:
+            expected[key] = {k: v for k, v in row.items() if k not in ("value", "mpn")}
     result = verify_eco_three_way_endpoints(
         endpoints("before_endpoints"),
-        endpoints("expected_endpoints"),
+        expected,
         extract_board_endpoints(board),
         actual_pcb_designators={c["des"] for c in board["components"]},
     )
     result.update(check_components(plan, board))
-    result["graph_board"] = verify_graph_board(archive, board)
+    graph = verify_graph_board(archive, board)
+    graph["diffs"].extend(result["graph_board_value_diffs"])
+    graph["passed"] = graph["passed"] and result["schematic_pcb_consistent"]
+    result.update(graph_board=graph, schematic_pcb_consistent=graph["passed"])
     if not plan.get("validated") or plan.get("blockers"):
         result.update(passed=False, verdict="ECO_PLAN_INVALID", blockers=plan.get("blockers"))
     elif not result["graph_board"]["passed"]:
         result.update(passed=False, verdict="GRAPH_BOARD_MISMATCH")
     elif result["component_diffs"] and result["passed"]:
         result.update(passed=False, verdict="ECO_COMPONENT_MISMATCH")
+    elif result["passed"] and not result["electrical_passed"]:
+        result.update(passed=False, verdict="ECO_VALUE_MISMATCH")
+    elif result["passed"] and not result["material_confirmed"]:
+        result.update(passed=False, verdict="ECO_VERIFIED_PENDING_MATERIAL")
     result["ok"] = result["passed"]
     return result
 
@@ -727,7 +769,10 @@ def render_native_eco_script(
         pageUuid=page_uuid,
         pageName=page_name,
         removeDesignators=plan.get("remove_components") or [],
-        valueEdits=plan.get("value_edits") or [],
+        valueEdits=[
+            {k: e[k] for k in ("designator", "before", "after", *MATERIAL_KEYS) if k in e}
+            for e in plan.get("value_edits") or []
+        ],
         hostPinLinks=host_pin_links,
         addComponents=add_comps,
         partitionFrames=frames,
@@ -774,8 +819,13 @@ for (const row of args.cleanup) {
         check(result?.ok, "移除私线失败：" + primitiveId);
     }
     for (const primitiveId of row.flags) {
-        const result = await eda.sch_SourcePrimitiveComponent.removeNetFlag({projectId,schematicName,pageName,primitiveId});
-        check(result?.ok, "移除旧网标失败：" + primitiveId);
+        const target = {projectId, schematicName, pageName, primitiveId};
+        let result = await eda.sch_SourcePrimitiveComponent.removeNetFlag(target);
+        // 4.1.128 的孤立 Netport-BI 需按普通图元删除。
+        if (!result?.ok && result?.error?.code === "PRIMITIVE_TYPE_MISMATCH") {
+            result = await eda.sch_SourcePrimitiveComponent.remove({...target, withWires: false});
+        }
+        check(result?.ok, "移除旧网标失败：" + primitiveId + " " + JSON.stringify(result?.error));
     }
 }
 const removed = [];
@@ -807,6 +857,9 @@ for (const e of args.valueEdits) {
         if (!RESERVED_KEYS.has(k) && v != null) props[k] = String(v);
     }
     props["Value"] = String(e.after);
+    if (e.mpn) props["Manufacturer Part"] = e.mpn;
+    if (e.supplier_part) props["Supplier Part"] = e.supplier_part;
+    if (e.manufacturer) props["Manufacturer"] = e.manufacturer;
     const updRes = await eda.sch_SourcePrimitiveComponent.update({
         projectId,
         schematicName,
@@ -815,7 +868,7 @@ for (const e of args.valueEdits) {
         properties: props,
     });
     check(updRes && updRes.ok, "改值失败：" + e.designator + " -> " + JSON.stringify(updRes?.error || updRes));
-    edited.push({ designator: e.designator, pageName: hit.page.name, after: e.after });
+    edited.push({ ...e, pageName: hit.page.name });
 }
 
 // 2.5 改写宿主器件指定引脚网络（支持将已释放的 MCU 引脚重绑至新模块，或彻底拆除废弃短线）

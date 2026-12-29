@@ -65,8 +65,14 @@ def test_only_fully_explained_blank_board_gets_stage_acceptance() -> None:
     ]
 
 
-def _prepare(home: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path, Path, Row]:
-    run = home / "runs" / "native"
+def _prepare(
+    home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    run: Path | None = None,
+    action: str = "pcb_place",
+) -> tuple[Path, Path, Path, Row]:
+    run = run or home / "runs" / "native"
     target = home / "board" / "board.eprj3"
     target.parent.mkdir()
     put(target, dict(owner_uuid="u", version=1))
@@ -74,7 +80,7 @@ def _prepare(home: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path, P
     (run / "before").mkdir(parents=True)
     (run / "reopened").mkdir()
     lock = home / "locks" / (uid + ".json")
-    marker = dict(project=uid, action="pcb_place", source=str(target))
+    marker = dict(project=uid, action=action, source=str(target))
     baseline: Row = dict(
         project_uuid=uid,
         account_uuid="u",
