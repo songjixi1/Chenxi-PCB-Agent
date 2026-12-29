@@ -43,7 +43,7 @@ def _eco_check(result: Row) -> Row:
         (
             "ok passed verdict components_checked kept_checked specified_supplier_count "
             "electrical_passed schematic_pcb_consistent untouched_passed material_status "
-            "material_confirmed material_confirmation_required material_warnings "
+            "material_confirmed material_confirmation_required material_warnings value_edits "
             "component_diffs kept_pin_diffs added_pin_diffs missing_additions missing_removals "
             "unexpected_additions bidirectional_pcb_missing"
         ),
@@ -56,6 +56,37 @@ def _eco_check(result: Row) -> Row:
             ).items()
         }
     return {key: _sample(value) for key, value in fields.items()}
+
+
+def _eco_summary(result: Row) -> Row:
+    """计划只描述写前读数。重开后使用同一批实读值和物料结论，保留 CLI 自身的 ok。"""
+    live = result.get("live_execution") or {}
+    proof = result.get("reopened_verification")
+    if proof is not None or "live_execution" in result:
+        actual = _eco_check(proof or {})
+        actual.pop("ok", None)
+        if actual.get("passed") is not None:
+            actual["passed"] = actual["passed"] is True and result.get("ok") is True
+        source = "reopened_verification" if actual.get("value_edits") is not None else "unverified"
+        if result.get("value_edits") and not actual.get("value_edits"):
+            actual["planned_value_edits"] = _sample(result["value_edits"])
+            actual["passed"] = False
+            source = "unverified"
+    else:
+        actual = _eco_check(result)
+        source = "archive_verification" if "verdict" in result else "plan"
+    if result.get("value_edits") or actual.get("value_edits"):
+        actual["value_edits_source"] = source
+    if check := result.get("preflight"):
+        actual["preflight"] = {
+            key: _sample(value)
+            for key, value in _pick(check, "passed routes unplanned_pin_diffs").items()
+        }
+    if live.get("drc"):
+        actual["drc"] = live["drc"]
+    if "routes_verified" in result:
+        actual["routes_verified"] = result["routes_verified"]
+    return actual
 
 
 def _mechanical(row: Row) -> Row:
@@ -210,11 +241,34 @@ def brief(action: str, result: Row, path: Path) -> Row:
         "ok run scan cached phase status error reconcile frozen receipt source library target_selected executed "
         "runtime_version scope base_revision revision count target_count name page_name mode preserved verified_append "
         "module confirmation expires members catalog_position card card_error source_priority "
-        "source_library source_members verified_net_aliases missing_material_bindings "
+        "source_library source_members verified_net_aliases missing_material_bindings material_warnings "
         "copper_free_verified conditions_note warnings blockers conflicts drc questions "
-        "routing_advice search actual_svg planned_svg"
+        "routing_advice search actual_svg planned_svg notice can_commit based_on host_context "
+        "reconciled_after_timeout write_retried settlement_blockers"
     )
     out.update({k: _sample(v) for k, v in _pick(result, keys).items()})
+    if result.get("reconciled_after_timeout") and result.get("frozen") is False:
+        out["notice"] = "原布局保存后已独立核验，未重发写入。后续调整用 inspect 读取新基线。"
+    if materials := result.get("materials"):
+        out["materials"] = {k: _sample(v, 6) for k, v in materials.items() if k != "parts"}
+        out["materials"]["parts"] = _sample(
+            [_pick(v, "designator supplier_part mpn") for v in materials.get("parts", [])], 12
+        )
+    if ports := result.get("ports"):
+        out["ports"] = _pick(ports, "stage host_checked pcb_checked status count note")
+        out["ports"]["unconnected"] = _sample(ports.get("unconnected") or [], 12)
+        out["ports"]["endpoints"] = _sample(
+            [
+                _pick(r, "channel pin net kind status")
+                | {
+                    k: _sample(r[k], 6 if k == "pins" else 4)
+                    for k in ("pins", "outside", "missing", "unexpected")
+                    if k in r
+                }
+                for r in ports.get("endpoints", [])
+            ],
+            8,
+        )
     if action == "mechanical":
         legacy = _pick(result, "project evidence missing collisions unchanged")
         out.update({k: _sample(v) for k, v in legacy.items()})
@@ -239,13 +293,13 @@ def brief(action: str, result: Row, path: Path) -> Row:
     if result.get("reconcile") or result.get("phase") in ("writing", "post-save"):
         out["notice"] = "写入结果待核实，停止写入。先按原回执只读对账，禁止重发。"
     if action == "eco":
-        out.update(_eco_check(result))
+        out.update(_eco_summary(result))
         plan_fields = _pick(
             result,
             (
                 "validated source_archive archive_sha256 remove_components keep_components "
                 "shared_nets_preserved freed_connections fully_removed_nets release_host_pins "
-                "value_edits before_endpoint_count expected_endpoint_count script_file fix_hint"
+                "before_endpoint_count expected_endpoint_count script_file fix_hint"
             ),
         )
         out.update({k: _sample(v) for k, v in plan_fields.items()})
@@ -286,7 +340,8 @@ def brief(action: str, result: Row, path: Path) -> Row:
             out["audit"].update(_decision(audit))
     if "live_execution" in result:
         out["live_execution"] = _pick(
-            result["live_execution"] or {}, "ok status source backup_dir reopened_archive"
+            result["live_execution"] or {},
+            "ok status source backup_dir reopened_archive business_verified reopened_drc",
         )
     if result.get("reopened_drawings"):
         out["reopened_drawings"] = {
@@ -299,11 +354,14 @@ def brief(action: str, result: Row, path: Path) -> Row:
                 row,
                 (
                     "max_xy_err_mil pose_errors non_target_drift netlist_preserved net_mismatches native "
-                    "exposed_copper_clear electrical_passed electrical_summary electrical_findings"
+                    "exposed_copper_clear electrical_passed electrical_summary electrical_findings "
+                    "oob_details gerber_silk_clear gerber_silk_defects"
                 ),
             )
             out[name] = {k: _sample(v) for k, v in check.items()}
             out[name].update(_decision(row, layout=action in _LAYOUT_ACTIONS))
+            if ink := row.get("fixed_text_delta"):
+                out[name]["fixed_text_delta"] = {k: _sample(v) for k, v in ink.items() if v}
             if action == "eco":
                 out[name].update(_eco_check(row))
     for key in ("planned_electrical_audit", "planned_zones", "reopened_zones"):
@@ -315,14 +373,27 @@ def brief(action: str, result: Row, path: Path) -> Row:
     if result.get("visual_lint"):
         lint = result["visual_lint"]
         out["visual_lint"] = _pick(lint.get("after", lint), "passed critical_count warning_count")
+    if placement := result.get("placement"):
+        out["placement"] = _pick(placement, "based_on fit")
+        poses = placement.get("poses") or {}
+        out["placement"]["poses"] = dict(list(poses.items())[:12])
+        if len(poses) > 12:
+            out["placement"]["total"] = len(poses)
+        if "resume" in result:
+            out["resume"] = result["resume"]
     if result.get("history_reuse"):
         history = result["history_reuse"]
         out["history_reuse"] = _pick(
-            history, "passed applied module_count verified_targets comparison render_error"
+            history,
+            "passed pose_passed footprint_passed applied module_count verified_targets comparison render_error",
         )
         for group in history.get("modules", []):
             out["history_reuse"].setdefault("modules", []).append(
-                _pick(group, "run name passed source_to_target case_normalizations")
+                _pick(
+                    group,
+                    "run name passed pose_passed source_to_target case_normalizations "
+                    "inherited_targets overridden_targets",
+                )
             )
         reviews = history.get("footprint_reviews") or [
             m.get("footprint_review") for m in history.get("modules", [])
@@ -350,7 +421,11 @@ def brief(action: str, result: Row, path: Path) -> Row:
             for item in paths.get("power_domains", [])
         ]
     if action == "index":
-        out.update(_pick(result, "reason fallback standalone_count personal_count"))
+        out.update(
+            _pick(
+                result, "reason fallback standalone_count personal_count match_kind unmatched_terms"
+            )
+        )
     if isinstance(result.get("candidates"), list):
         rows = result["candidates"]
         out["candidate_count"] = len(rows)
@@ -360,7 +435,21 @@ def brief(action: str, result: Row, path: Path) -> Row:
             v = _pick(c, keys)
             if action != "index":
                 return v
-            v.update(_pick(c, "match_fields catalog_status frame_title frame_count anchor"))
+            v.update(
+                _pick(
+                    c,
+                    "match_fields match_kind unmatched_terms catalog_status frame_title frame_count anchor",
+                )
+            )
+            for field in ("mpns", "ports", "supplier_parts"):
+                if c.get(field):
+                    if isinstance(c[field], dict) and len(c[field]) > 8:
+                        v[field] = dict(list(c[field].items())[:8])
+                        v[field + "_total"] = len(c[field])
+                    else:
+                        v[field] = _sample(c[field], 4 if field == "mpns" else 8)
+            if type(c.get("revision")) is int:
+                v["revision"] = c["revision"]
             if check := c.get("source_check"):
                 v["source_check"] = {key: _sample(value, 8) for key, value in check.items()}
                 if "missing_materials" in check:
@@ -401,8 +490,10 @@ def brief(action: str, result: Row, path: Path) -> Row:
                     group["sources"] = group["sources"][:4]
             out["omitted_groups"] = max(0, len(groups) - 5)
             out["selection"] = (
-                "按来源编号选择。图页或归档用 channels，独立母版用 instances。展开差异并核对逐脚与工况。"
+                "reuse 传 index_run=本次 run 和来源的 candidate_number。图页用 channels，母版用 instances。核对端口与工况。"
             )
+            if any(c.get("missing_materials") for c in rows):
+                out["selection"] += " 缺料按来源位号填 material_bindings 对象，note 记选用依据。"
         else:
             out["candidates"] = [
                 index_item(
@@ -415,8 +506,23 @@ def brief(action: str, result: Row, path: Path) -> Row:
             out["omitted_candidates"] = max(0, len(rows) - 5)
     if result.get("layout_evidence"):
         out["layout_status"] = result["layout_evidence"].get("status")
+    if action in ("reuse", "synthesize") and result.get("blueprint"):
+        bp = result["blueprint"]
+        out["blueprint"] = _pick(bp, "validated host_checked allowed_host_nets")
+        out["blueprint"]["blockers"] = _sample(bp.get("blockers", []))
     if action == "reuse":
         out["pcb_target_poses"] = result.get("pcb_target_poses")
+        out.update(_pick(result, "channel_count copied_segments source_board"))
+        if result.get("ok") and result.get("synthesize_blueprint") and result.get("run"):
+            out["selection"] = (
+                "synthesize 传 reuse_run，可追加 components。修改选料传 reuse_run 和变动项，移位直接用 place。"
+            )
+        elif result.get("missing_material_bindings"):
+            out["selection"] = (
+                "reuse 传本次 run 为 reuse_run，只补 material_bindings，沿用原来的位号和接网。"
+            )
+        if (result.get("layout_evidence") or {}).get("missing"):
+            out["layout_missing"] = _sample(result["layout_evidence"]["missing"])
         out.update(
             _pick(
                 result,

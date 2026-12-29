@@ -1,4 +1,5 @@
-"""本机硬件助手。用 <动作> --help 查看单项用法，查询帮助不会启动工程。"""
+"""查料、单脚查询和少量图元操作优先用嘉立创原生 CLI，无需初始化历史库。
+按任务选用下面的工具。用 <动作> --help 查看示例，帮助不会启动工程。"""
 
 from __future__ import annotations
 
@@ -46,6 +47,9 @@ def _normalize_request_aliases(action: str, data: dict[str, Any]) -> dict[str, A
     if (
         action == "synthesize"
         and "blueprint" not in out
+        # 有派生号时 components 表示追加件，不能先把它改写成另一份完整蓝图。
+        and "reuse_run" not in out
+        and "reuse_runs" not in out
         and isinstance(out.get("components"), list)
     ):
         bp: dict[str, Any] = {
@@ -193,7 +197,7 @@ def main() -> None:
     queries = args.field or args.ref or args.net
     if queries and args.action != "show":
         parser.error("--field、--ref 和 --net 仅用于 show，不触发任何工程动作")
-    if args.action == "board-audit":
+    if args.action in ("board-audit", "material-audit", "drive-review"):
         from .board_audit import run
 
         run(parser, args)
@@ -299,10 +303,6 @@ def _execute(args: argparse.Namespace, stack: ExitStack) -> None:
         if args.install:
             data["install"] = True
         result = execute_local(home.resolve(), args.action, data, args.confirm)
-        if isinstance(result, dict) and "llm_guidance" not in result:
-            result = dict(result, llm_guidance=build_llm_guidance(args.action, result))
-            if result.get("phase") == "preflight" and "fix_hint" in result["llm_guidance"]:
-                result.setdefault("fix_hint", result["llm_guidance"]["fix_hint"])
     except Exception as exc:
         result = dict(
             ok=False,
@@ -310,6 +310,16 @@ def _execute(args: argparse.Namespace, stack: ExitStack) -> None:
             action=args.action,
             fix_hint=build_error_fix_hint(args.action, str(exc), data),
         )
+    else:
+        if isinstance(result, dict) and "llm_guidance" not in result:
+            # 提示生成失败不能把已完成的操作改判为失败，更不能触发重发。
+            try:
+                guidance = build_llm_guidance(args.action, result)
+            except (AttributeError, IndexError, KeyError, TypeError, ValueError):
+                guidance = dict(summary="请以原始回执中的状态和证据为准。")
+            result = dict(result, llm_guidance=guidance)
+            if result.get("phase") == "preflight" and "fix_hint" in guidance:
+                result.setdefault("fix_hint", guidance["fix_hint"])
     failed = result.get("ok") is False
     payload = json.dumps(result, ensure_ascii=False, indent=2) + "\n"
     if receipt is not None:

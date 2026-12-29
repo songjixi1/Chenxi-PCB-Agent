@@ -12,7 +12,7 @@ from collections import defaultdict
 from collections.abc import Mapping
 from dataclasses import replace
 from decimal import Decimal
-from typing import Any
+from typing import Any, cast
 
 from eda_agent.circuit_graph.contacts import ContactState, Point, trace_page
 from eda_agent.circuit_graph.evidence import Terminal
@@ -833,14 +833,20 @@ def _verify(
                     isinstance(props, Mapping) and props.get(key) == value,
                     "私有器件参数与批准值不符",
                 )
-                sources = [props, sch_attrs, pcb_attrs, sch[uid]["props"], pcb[uid]["props"]]
+                sources: list[Mapping[str, Any]] = [
+                    cast(Mapping[str, Any], props),
+                    sch_attrs,
+                    pcb_attrs,
+                    sch[uid]["props"],
+                    pcb[uid]["props"],
+                ]
                 for source, attrs in ((item.source, sch_attrs), (part.source, pcb_attrs)):
                     embedded = source.data.get("attrs", {})
                     _require(
                         isinstance(embedded, Mapping) and embedded.get(key, value) == value,
                         "内嵌参数与批准值不符",
                     )
-                    sources.append(embedded)
+                    sources.append(cast(Mapping[str, Any], embedded))
                     attrs.setdefault(key, value)
                 if "Manufacturer Part" in row["properties"]:
                     _require(

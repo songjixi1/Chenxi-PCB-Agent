@@ -13,6 +13,7 @@ from .generic_board import copper_layers, layout_geometry, rot_pt
 Row = dict[str, Any]
 Pose = tuple[float, float, float]
 _MM = 0.0254
+_ARC_SEGMENTS = 32
 _SIDES = ("Top", "Bottom")
 _RULES = ("width", "clearance", "via_d", "via_drill")
 _NET_FIELDS = frozenset(k + "_mil" for k in _RULES)
@@ -89,18 +90,23 @@ def _copper(pad: Row, angle: float, at: list[float]) -> Polygon:
     w = _mm(pad.get("copper_w", pad.get("w")), "焊盘宽")
     h = _mm(pad.get("copper_h", pad.get("h")), "焊盘高")
     kind = pad.get("shape")
+    return pad_outline(kind, w, h, angle, *at)
+
+
+def pad_outline(kind: str | None, w: float, h: float, angle: float, x: float, y: float) -> Polygon:
+    """共用未投影铜形。宽、高、中心用同一单位，角度含器件和焊盘的旋转。"""
     if kind == "RECT":
         geom = box(-w / 2, -h / 2, w / 2, h / 2)
     elif kind in ("ROUND", "ELLIPSE", "CIRCLE"):
-        geom = scale(Point(0, 0).buffer(1, quad_segs=32), w / 2, h / 2, origin=(0, 0))
+        geom = scale(Point(0, 0).buffer(1, quad_segs=_ARC_SEGMENTS), w / 2, h / 2, origin=(0, 0))
     elif kind == "OVAL":
         d = min(w, h)
         dx, dy = (w - d) / 2, (h - d) / 2
         axis = LineString([(-dx, -dy), (dx, dy)]) if dx or dy else Point(0, 0)
-        geom = axis.buffer(d / 2, quad_segs=32)
+        geom = axis.buffer(d / 2, quad_segs=_ARC_SEGMENTS)
     else:
         raise ValueError(f"试布暂不支持焊盘形状 {kind}")
-    return translate(rotate(geom, angle, origin=(0, 0)), *at)
+    return translate(rotate(geom, angle, origin=(0, 0)), x, y)
 
 
 def _pose(part: Row, poses: dict[str, Pose]) -> Pose:

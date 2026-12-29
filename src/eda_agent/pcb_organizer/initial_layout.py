@@ -188,10 +188,21 @@ def _issues(
     *,
     cross_audit: Row,
     clearance_hits: list[Row] | None = None,
+    oob_details: list[Row] | None = None,
 ) -> tuple[list[str], list[str]]:
     boxes = {d: _box(parts[d], pose) for d, pose in poses.items()}
     oob = sorted(d for d, b in boxes.items() if not _inside(b, bounds, radius, space))
-    issues = [f"{d} 封装超出板框或板边余量" for d in oob]
+    issues = []
+    physical = {item["designator"]: item for item in oob_details or []}
+    for d in oob:
+        detail = geo.boundary_detail(d, boxes[d], space.spec, space.margin, scope="package")
+        if d in physical and all(
+            detail[k] == physical[d][k] for k in ("reason", "edge", "gap_mil")
+        ):
+            continue  # 与本体/焊盘的同一边距告警不重复提示。
+        if oob_details is not None:
+            oob_details.append(detail)
+        issues.append(detail["suggestion"])
     # 复用同一轮物理审计；固定件预检仅阻断两端均固定的冲突。
     cross_pairs = {frozenset((hit["a"], hit["b"])) for hit in cross_audit["cross_side_th_details"]}
     for a, b in combinations(boxes, 2):
@@ -254,6 +265,7 @@ def audit_initial_layout(
         _Space(from_outline(board["outline"]), board_margin_mil),
         cross_audit=audit,
         clearance_hits=clearance_hits,
+        oob_details=audit["oob_details"],
     )
     audit.update(package_clearances=clearance_hits, package_clearance_count=len(clearance_hits))
     reasons.extend(issues)

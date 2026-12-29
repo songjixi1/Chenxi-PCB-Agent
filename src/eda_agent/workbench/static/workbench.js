@@ -1747,7 +1747,7 @@ function bindModuleZoom(detail) {
 }
 
 // 历史模块只在打开面板时读取，选卡和查找都不改变当前图板与选区。
-async function showModuleCatalog(initialCard = "", inTrash = false, query = "", feedback = "") {
+async function showModuleCatalog(initialCard = "", inTrash = false, query = "", feedback = "", tabs = {}) {
   const context = state && { scope: state.scope, baseline: state.baseline, revision: state.revision };
   modal(
     inTrash ? "历史模块 · 回收站" : "历史模块",
@@ -1755,7 +1755,7 @@ async function showModuleCatalog(initialCard = "", inTrash = false, query = "", 
       <div class="inline">
         <label class="catalog-search">${icon("search")}
           <input id="moduleSearch" type="search" aria-label="查找历史模块"
-            placeholder="用空格组合搜索，如 左路驱动 U1" autocomplete="off" />
+            placeholder="搜索用途、型号、位号或网络，如 复位按键、AT8236" autocomplete="off" />
         </label>
         <span role="status" id="moduleCount">读取中…</span>
         <button id="moduleBin" class="outline">${inTrash ? icon("undo") + "返回模块库" : icon("trash") + "回收站"}</button>
@@ -1777,8 +1777,13 @@ async function showModuleCatalog(initialCard = "", inTrash = false, query = "", 
   );
   const root = $("catalog"), search = $("moduleSearch"), list = $("moduleList"),
     detail = $("moduleDetail"), count = $("moduleCount");
-  $("moduleReload").onclick = () => showModuleCatalog("", inTrash, search.value);
-  $("moduleBin").onclick = () => showModuleCatalog("", !inTrash);
+  let currentId = initialCard;
+  $("moduleReload").onclick = () => showModuleCatalog(currentId, inTrash, search.value, "", tabs);
+  $("moduleBin").onclick = () => {
+    tabs[inTrash] = { id: currentId, query: search.value };
+    const next = tabs[!inTrash] || {};
+    return showModuleCatalog(next.id, !inTrash, next.query, "", tabs);
+  };
   $("moduleDiscover").onclick = showBoardModules;
   search.value = query;
   search.focus();
@@ -1830,20 +1835,38 @@ async function showModuleCatalog(initialCard = "", inTrash = false, query = "", 
       ...Object.values(card.pin_details || {}).flat().flatMap((pin) => [pin.net, pin.board_net, pin.name]),
       ...Object.values(card.supplier_parts || {}), ...card.mpns, ...card.members, ...card.ports].join(" ")),
   );
+  function summary(i) {
+    const card = cards[i], copies = groups.get(key(card)).length;
+    const { missing, proposed } = moduleMaterials(card);
+    const status = { COMPLETE: "图板齐", SCHEMATIC_ONLY: "仅原理图", PARTIAL: "缺布局" }[card.status] || "参考";
+    const gaps = [missing.length && ("待补料 " + missing.length), proposed.length && ("已补选 " + proposed.length)]
+      .filter(Boolean).join(" · ");
+    return `<b>${esc(card.title)}</b>
+      <small>${sourceName(card)} · v${esc(card.revision)} · ${card.members.length} 件${copies > 1 ? " · " + copies + " 个来源" : ""}</small>
+      <span class="module-states"><span>${status}</span>${gaps ? `<span class="mt-material-label">${gaps}</span>` : ""}</span>`;
+  }
   function selectCard(i) {
     const card = cards[i];
     const sources = groups.get(key(card));
     const variants = card.members.filter((ref) =>
       new Set(sources.map((j) => cards[j].pad_signatures?.[ref])).size > 1
     );
-    for (const b of list.children) b.setAttribute("aria-pressed", key(cards[b.dataset.card]) === key(card));
+    currentId = card.id;
+    for (const b of list.children) {
+      const active = key(cards[b.dataset.card]) === key(card);
+      b.setAttribute("aria-pressed", active);
+      if (active && Number(b.dataset.card) !== i) {
+        b.dataset.card = String(i);
+        b.innerHTML = summary(i);
+      }
+    }
     detail.innerHTML = `
       <div class="spread mt-card-title"><h3>${esc(card.title)}</h3>
         <div class="mt-actions">
           <button type="button" id="moduleManage" class="${inTrash ? "primary" : "outline"}"
             ${locked || !card.id || !card.library_id ? "disabled" : ""}>
             ${inTrash ? icon("undo") + "恢复" : icon("trash") + "移入回收站"}</button>
-          ${inTrash ? "" : '<button type="button" class="primary" id="moduleCopy">复制引用</button>'}
+          ${inTrash ? "" : `<button type="button" class="primary" id="moduleCopy" title="复制当前来源的模块引用">${icon("copy")}复制给 AI</button>`}
         </div></div>
       ${sources.length > 1 ? `<label class="module-sources">切换来源
         <select id="moduleSources">${sources.map((j) =>
@@ -1852,16 +1875,18 @@ async function showModuleCatalog(initialCard = "", inTrash = false, query = "", 
       <div id="moduleConfirm" class="mt-warn" hidden></div>
       <div role="status" id="moduleMessage">${inTrash
         ? "恢复仅作用于当前来源，原生工程和独立母版不变。"
-        : "复用时直接告诉 AI 需要什么电路，AI 会查库并核对工况与接口。"}</div>
+        : "复制当前来源给 AI，说明目标板和需要的路数。图板齐全只表示资料完整。"}</div>
       ${variants.length ? `<div class="notice">各来源的焊盘几何存在差异。当前尺寸（mil）为
         ${esc(variants.map((ref) => ref + " " + (card.pad_sizes?.[ref]?.join("、") || "未记录")).join("，"))}。请核对实际封装。</div>` : ""}
-      <dl>${moduleField("用途", card.description)}${moduleField("来源", `${sourceName(card)} · ${card.source_name}`)}
+      <dl class="module-facts">${moduleField("来源", `${sourceName(card)} · ${card.source_name} · v${card.revision}`)}
+        ${card.description && !card.description.startsWith("原生历史图页，网络名供定位") ? moduleField("用途", card.description) : ""}
+        ${card.ports.length ? moduleField("端口及网络", card.ports.join("、")) : ""}
         ${card.applicable_conditions?.length ? moduleField("使用限制", card.applicable_conditions.join("、")) : ""}
         ${moduleField("图板资料", statusName[card.status] || card.status)}</dl>
       ${moduleMaterialDetails(card)}
       <div class="module-figures">${moduleImage("原理图", card.schematic_svg)}${moduleImage("PCB 布局", card.pcb_svg)}</div>
       ${moduleTables(card)}
-      <dl>${moduleField("端口", card.ports.join("、"))}${moduleField("原件型号", card.mpns.join("、"))}
+      <dl>${moduleField("原件型号", card.mpns.join("、"))}
         ${moduleField("原件订货号", Object.entries(card.supplier_parts || {}).map(([ref, code]) => ref + " " + code).join("、"))}
         ${moduleField("位号", card.members.join("、"))}${moduleField("模块 ID", card.id)}</dl>`;
     detail.scrollTop = 0;
@@ -1895,7 +1920,7 @@ async function showModuleCatalog(initialCard = "", inTrash = false, query = "", 
       const other = sources.find((j) => j !== i);
       const action = inTrash ? "已恢复" : "已移入回收站";
       return showModuleCatalog(cards[other]?.id, inTrash, search.value,
-        result.message || `「${card.title}」的${sourceName(card)}${action}。`);
+        result.message || `「${card.title}」的${sourceName(card)}${action}。`, tabs);
     }
     manage.onclick = inTrash ? submit : () => {
       manage.disabled = true;
@@ -1918,10 +1943,11 @@ async function showModuleCatalog(initialCard = "", inTrash = false, query = "", 
     if (!inTrash) $("moduleCopy").onclick = async () => {
       const { missing, proposed } = moduleMaterials(card);
       const reference = [
-        "请按卡号 " + card.id + " 检索历史模块，先核实当前工程、工况、接口和逐脚连接，检查已有器件，避免重复添加。",
-        missing.length ? "还有 " + missing.length + " 件待补料，请列出缺项和选型依据。" : "",
-        proposed.length ? "有 " + proposed.length + " 件补料建议，使用前请确认封装与引脚。" : "",
-        "只给出复用建议，不修改原板或库。",
+        "历史模块引用 card_id=" + card.id + "（" + card.title + "，" + sourceName(card) + "，v" + card.revision + "）。",
+        "请按此来源核对目标板已有器件、接口和工况，勿重复落图。",
+        missing.length ? "缺料 " + missing.join("、") + "。复用时请自行查选并记录替代依据。" : "",
+        proposed.length ? "请按实际工况复核已有补料建议。" : "",
+        "按当前委托范围执行，未委托写入时只预览，不改历史库。",
       ].filter(Boolean).join("");
       try {
         await navigator.clipboard.writeText(reference);
@@ -1938,23 +1964,21 @@ async function showModuleCatalog(initialCard = "", inTrash = false, query = "", 
   }
   function filterCards() {
     const terms = moduleWords(search.value);
-    const indices = Array.from(groups.values()).map((group) =>
-      group.find((i) => moduleMatches(records[i], terms))
-    ).filter((i) => i !== undefined);
+    const preferred = cards.findIndex((c) => c.id === currentId);
+    const indices = [];
+    for (const group of groups.values()) {
+      const match = group.includes(preferred) && moduleMatches(records[preferred], terms)
+        ? preferred : group.find((i) => moduleMatches(records[i], terms));
+      if (match !== undefined) indices.push(match);
+    }
     count.textContent = `${indices.length} / ${groups.size} 组`;
     list.innerHTML = indices.map((i) =>
-      `<button data-card="${i}"><b>${esc(cards[i].title)}</b>
-        <small>${sourceName(cards[i])} · v${esc(cards[i].revision)} · ${cards[i].members.length} 件${groups.get(key(cards[i])).length > 1 ? " · " + groups.get(key(cards[i])).length + " 个来源" : ""}
-          <span class="mt-material-label">${moduleMaterials(cards[i]).label}</span></small></button>`,
+      `<button data-card="${i}" aria-pressed="${i === preferred}">${summary(i)}</button>`
     ).join("");
-    list.scrollTop = 0;
-    const preferred = initialCard && cards.findIndex((card) => card.id === initialCard);
-    initialCard = "";
     if (indices.length) {
-      const chosen = typeof preferred === "number" && preferred >= 0 &&
-        indices.some((i) => key(cards[i]) === key(cards[preferred])) ? preferred : indices[0];
-      selectCard(chosen);
-      if (chosen === preferred) list.querySelector('[aria-pressed="true"]')?.scrollIntoView({ block: "nearest" });
+      const chosen = indices.includes(preferred) ? preferred : indices[0];
+      if (chosen !== preferred || !$("moduleManage") || !$("moduleConfirm")?.hidden) selectCard(chosen);
+      list.querySelector('[aria-pressed="true"]')?.scrollIntoView({ block: "nearest" });
     }
     else detail.textContent = cards.length ? "没有匹配的模块，请换个关键词。" : inTrash ? "回收站为空。" :
       "暂无已保存的模块。点上方“整板识别”从当前工程提取。";

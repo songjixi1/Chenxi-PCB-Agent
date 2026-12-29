@@ -1,8 +1,12 @@
 # 更新记录
 
-## 0.4.18（本地候选版 · Unreleased）
+## [0.4.18 · 历史模块复用与布局接续](https://github.com/songjixi1/Chenxi-PCB-Agent/releases/tag/v0.4.18)
 
-**尚未发布远端新版本，当前公开发行下载仍为 v0.4.17**（[发行页](https://github.com/songjixi1/Chenxi-PCB-Agent/releases/tag/v0.4.17)）。
+- 可以沿用派生记录补齐物料、增加接口并核对外部端点。Agent 使用嘉立创 CLI 选型，保留订货号、厂商、完整型号及替换依据。
+- 支持从落图重开记录开始试排，保留可容纳的器件组合。可用预演号继续微调，默认固定未选中的原位号。新增固定文字靠近焊盘的提示。
+- 强化错误图页和复用端口残留旧网名的写前检查。仅针对有保存证据的布局超时，允许只读对账逐项核验后结清。其他写入中断仍可能保留部分改动。
+- 增加原生换料及功率器件兼容性复核，补充驱动板参数、采样、保护和回流路径检查。检查依赖已提供的条件，仍需核对手册与实际电路。
+- [真实副本验收与局限](docs/evidence.md#reuse-0418) · [接着调整历史模块](docs/history-reuse.md)
 
 - 原理图版式（`be4c00a`）：统一新建、复用和改版的排版规范，逐页核验图框、文字和连线。
 - 工程可靠性（P0-01 ~ P0-08）：
@@ -24,7 +28,7 @@
 - 安装器、演示与 CI（P1-13 ~ P1-16）：
   - 统一 `install.ps1` 与 `try_examples.ps1` 的 64 位 Python 3.11/3.12 探测、`runtime.txt` 无 BOM UTF-8 编码、多宿主安装前预检与 `managed-files.json` 受管清理。
   - 新增[离线工作台演示](examples/workbench-demo/README.md)，无需模型密钥或嘉立创客户端即可体验选件、批注、预览与撤销。
-  - 补充 Windows GitHub Actions 离线 CI（待推送后由远端实际运行验证）。
+  - 补充 Windows GitHub Actions 离线 CI，分别验证 Python 3.11 和 3.12。
 
 ## [0.4.17 · 多层板复核和双轴板复刻](https://github.com/songjixi1/Chenxi-PCB-Agent/releases/tag/v0.4.17)
 

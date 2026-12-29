@@ -8,7 +8,6 @@ from collections import defaultdict
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from eda_agent.module_engine.context_rules import build_dynamic_context
 from eda_agent.module_engine.manual_sources import ManualIndex, read_manual_pages
 from eda_agent.pcb_organizer.generic_board import rot_pt
 
@@ -85,9 +84,13 @@ def native_pins(ctx: Row, live: Row) -> Row:
     return ctx
 
 
-def context(path: Path, live: Row | None = None) -> Row:
+def context(path: Path, live: Row | None = None, *, board: Row | None = None) -> Row:
+    """复用同次实读的布局，图网络和现场补证仍单独核对。"""
+    from eda_agent.module_engine.context_rules import build_dynamic_context
+
     ctx = build_dynamic_context(
         path,
+        board=board,
         functional_tree=True,
         include_rules=False,
         manual_index=ManualIndex(version="eda-agent/manuals/v1", records=[]),
@@ -847,7 +850,7 @@ def archive_review(home: Path, run: Path, data: Row) -> Row:
 
     path = Path(data["source"]).resolve(strict=True)
     board = layout_geometry(parse_layout_board(path))
-    ctx = context(path)
+    ctx = context(path, board=board)
     put(run / "context.json", ctx)
     put(run / "geometry.json", board)
     history, _ = search(home, run, path, board)

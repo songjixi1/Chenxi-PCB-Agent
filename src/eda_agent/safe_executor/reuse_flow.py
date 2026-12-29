@@ -119,11 +119,27 @@ def card_candidate(card: Row) -> Row:
 
 def from_reuse(home: Path, key: str) -> Row:
     folder = record(home, key)
-    if get(folder / "request.json").get("action") != "reuse":
+    request = get(folder / "request.json")
+    if request.get("action") != "reuse":
         raise ValueError("reuse_run 必须指向历史模块派生结果")
     result: Row = get(folder / "result.json")
     if not result.get("ok") or not result.get("synthesize_blueprint"):
         raise ValueError("复用蓝图未通过，先补全器件、端口和未决证据")
+    # 已派生的蓝图也要尊重当前库和回收站。旧回执从原检索记录还原来源，不凭标题重选。
+    from .catalog_notes import require_active
+    from .local_library import _indexed_reuse
+
+    args = request.get("arguments") or {}
+    selected = result.get("source_reference") or args.get("candidate")
+    if not selected and args.get("index_run"):
+        selected = _indexed_reuse(home, args).get("candidate")
+    if not selected and args.get("card_id"):
+        match = search_cards(home, {"card_id": args["card_id"]})
+        if not match or len(match["candidates"]) != 1:
+            raise ValueError("原复用卡已变化或移入回收站，请重新核对")
+        selected = match["candidates"][0]
+    if selected:
+        require_active(home, selected)
     return result
 
 
@@ -142,7 +158,19 @@ def compose(home: Path, data: Row) -> Row:
     """复用逐脚已校验蓝图，合并多组时禁止隐式混合私有网络。"""
     if data.get("blueprint"):
         raise ValueError("手填蓝图与复用记录请分开提交")
-    plans: list[Row] = [from_reuse(home, k)["synthesize_blueprint"] for k in _keys(data)]
+    from .historical_source import source_fingerprint
+
+    plans: list[Row] = []
+    verified: dict[Path, str] = {}
+    for key in _keys(data):
+        reuse = from_reuse(home, key)
+        if reuse.get("source_sha256") and reuse.get("source_library"):
+            source = Path(reuse["source_library"])
+            if source not in verified:
+                verified[source] = source_fingerprint(source)
+            if verified[source] != reuse["source_sha256"]:
+                raise ValueError("历史来源已变化，请重新检索并核对派生蓝图")
+        plans.append(reuse["synthesize_blueprint"])
     if len(plans) == 1:
         return plans[0]
     refs: set[str] = set()
@@ -176,7 +204,10 @@ def merge_poses(home: Path, data: Row, components: dict[str, Row]) -> tuple[Row,
     from eda_agent.pcb_organizer.generic_board import layout_geometry
 
     from .reuse_compare import footprint_review
+    from .reuse_layout import placement_groups
 
+    records = {key: from_reuse(home, key) for key in _keys(data)}
+    groups = placement_groups(data, records, components)
     poses = dict(data.get("poses") or {})
     proofs: list[Row] = []
     actual_names: dict[str, set[str]] = {}
@@ -186,13 +217,8 @@ def merge_poses(home: Path, data: Row, components: dict[str, Row]) -> tuple[Row,
                 actual_names.setdefault(name.casefold(), set()).add(name)
     expected_names: dict[str, str] = {}
     sources: dict[tuple[Path, str], Row] = {}
-    for key in _keys(data):
-        reuse = from_reuse(home, key)
+    for key, reuse in records.items():
         layout = reuse["layout_evidence"]
-        if layout["status"] != "READY":
-            raise ValueError(
-                f"{key} 布局不完整，请同时指定 PCB 锚点并核对：{layout.get('missing')}"
-            )
         items = {c["designator"]: c for c in reuse["synthesize_blueprint"]["components"]}
         path = Path(reuse["source_library"])
         original: Row = {}
@@ -220,17 +246,11 @@ def merge_poses(home: Path, data: Row, components: dict[str, Row]) -> tuple[Row,
         if reuse.get("source_sha256") and reuse["source_sha256"] != original.get("archive_sha256"):
             raise ValueError("来源内容已变化，请重新检索并核对布局")
         sources[source_key] = original
-        for ch in layout["channels"]:
+        for ch in groups[key]:
             normalizations: list[Row] = []
             target = ch["target_poses"]
-            if not target or set(ch["source_to_target"].values()) != set(target):
-                raise ValueError("来源和目标器件无法一一对应")
             for des, planned in target.items():
-                if des in poses:
-                    raise ValueError(f"重复指定了 {des} 的位姿，请调整整组锚点")
-                part = components.get(des)
-                if not part:
-                    raise ValueError(f"当前 PCB 缺少 {des}，请先完成接网并同步")
+                part = components[des]
                 spec = items[des]
                 codes = (part.get("part_identity") or {}).get("Supplier Part", [])
                 if spec.get("supplier_part") and codes:
@@ -261,7 +281,7 @@ def merge_poses(home: Path, data: Row, components: dict[str, Row]) -> tuple[Row,
                                 scope="pcb",
                             )
                         )
-                if int(part["layer"]) != planned[3]:
+                if des in ch["inherited_targets"] and int(part["layer"]) != planned[3]:
                     raise ValueError(f"{des} 目标板面不同，不自动翻面")
                 poses[des] = planned
             review = footprint_review(original, components, ch["source_to_target"])
@@ -269,13 +289,11 @@ def merge_poses(home: Path, data: Row, components: dict[str, Row]) -> tuple[Row,
                 raise ValueError("不能直接继承布局，请核对封装：" + "、".join(review["blockers"]))
             proofs.append(
                 dict(
+                    **ch,
                     run=key,
                     name=(reuse.get("card") or {}).get("title") or ch["prefix"],
                     source=path.name,
                     source_board=original,
-                    source_to_target=ch["source_to_target"],
-                    source_poses=ch["source_poses"],
-                    target_poses=target,
                     case_normalizations=normalizations,
                     footprint_review=review,
                     passed=False,
@@ -289,14 +307,15 @@ def verify_modules(run: Path, board: Row, proofs: list[Row], verified_ok: bool) 
 
     components = {row["des"]: row for row in board["components"]}
     for group in proofs:
-        passed = verified_ok
+        # 按本组实读独立判位姿，制造层等失败只影响整体验收。
+        passed = bool(group["target_poses"])
         for ref, (x, y, a, side) in group["target_poses"].items():
             part = components.get(ref)
-            if (
-                part is None
-                or math.hypot(part["x"] - x, part["y"] - y) > 2
-                or abs((part["ang"] - a + 180) % 360 - 180) > 0.5
-                or part["layer"] != side
+            if not (
+                part
+                and math.hypot(part["x"] - x, part["y"] - y) <= 2
+                and abs((part["ang"] - a + 180) % 360 - 180) <= 0.5
+                and part["layer"] == side
             ):
                 passed = False
         review = footprint_review(
@@ -304,9 +323,14 @@ def verify_modules(run: Path, board: Row, proofs: list[Row], verified_ok: bool) 
         )
         group["footprint_review"] = review
         group["pose_passed"] = passed
-        group["passed"] = passed and not review["blockers"]
+        group["footprint_passed"] = not review["blockers"]
+        group["passed"] = passed and group["footprint_passed"]
+    pose_ok = bool(proofs) and all(row["pose_passed"] for row in proofs)
+    footprint_ok = bool(proofs) and all(row["footprint_passed"] for row in proofs)
     result: Row = dict(
-        passed=all(row["passed"] for row in proofs),
+        passed=verified_ok and pose_ok and footprint_ok,
+        pose_passed=pose_ok,
+        footprint_passed=footprint_ok,
         modules=[{k: v for k, v in row.items() if k != "source_board"} for row in proofs],
     )
     try:

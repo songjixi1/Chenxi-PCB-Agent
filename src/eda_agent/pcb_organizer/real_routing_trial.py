@@ -30,6 +30,7 @@ from shapely.ops import unary_union  # type: ignore[import-untyped]
 from . import generic_board as geo
 from .channel_geometry import _limits
 from .reserved_zones import resolve_reserved_zone
+from .trial_board import _ARC_SEGMENTS, pad_outline
 
 Row = dict[str, Any]
 MIL_MM = 0.0254
@@ -51,17 +52,21 @@ def _outline_polygon(board: Row) -> Polygon:
 
 
 def _pad_polygon(comp: Row, pad: Row, pose: tuple[float, float, float]) -> Polygon:
-    """用 Shapely 构造真实焊盘多边形（含旋转、圆/椭圆/矩形焊盘）。"""
-    cx, cy, cang = pose
-    box = geo.pad_world_bbox(pad, cx, cy, cang)
-    x0, y0, x1, y1 = box
-    shape_kind = str(pad.get("shape") or "").upper()
-    if shape_kind in ("ELLIPSE", "CIRCLE", "ROUND"):
-        rx = max(1.0, (x1 - x0) / 2.0)
-        ry = max(1.0, (y1 - y0) / 2.0)
-        if abs(rx - ry) < 0.5:
-            return Point((x0 + x1) / 2.0, (y0 + y1) / 2.0).buffer(rx, quad_segs=8)
-    return Polygon([(x0, y0), (x1, y0), (x1, y1), (x0, y1)])
+    """局部出线以 mil 计。特殊铜形与缺少原始尺寸的旧数据继续按外包框避让。"""
+    w, h, kind = geo._dimensions(pad, False)
+    x, y, angle = geo._feature_pose(pad, pose)
+    if (
+        not pad.get("special_copper")
+        and not pad.get("trial_polygon")
+        and not pad.get("trial_slot")
+        and pad.get("shape") in ("RECT", "ELLIPSE", "OVAL", "ROUND", "CIRCLE")
+        and (not pad.get("pad_angle") or (pad.get("copper_w") and pad.get("copper_h")))
+        and (
+            len(_pad_layers(comp, pad)) == 1 or (kind in ("ROUND", "ELLIPSE", "CIRCLE") and w == h)
+        )
+    ):
+        return pad_outline(kind, w, h, angle, x, y)
+    return box(*geo.pad_world_bbox(pad, *pose))
 
 
 def _pad_layers(comp: Row, pad: Row) -> tuple[int, ...]:
@@ -150,7 +155,12 @@ class RealBoardTrialRouter:
                 pnum = str(p["num"]) if p.get("num") is not None else ""
                 poly = _pad_polygon(comp, p, pose)
                 layers = _pad_layers(comp, p)
-                cx_p, cy_p = poly.centroid.x, poly.centroid.y
+                cx_p, cy_p, _ = geo._feature_pose(p, pose)
+                # 圆弧用内接折线近似。异网净距补回最大弓高，接入点仍须落在铜形内。
+                error = 0.0
+                if p.get("shape") in ("ROUND", "ELLIPSE", "CIRCLE", "OVAL"):
+                    w, h, _ = geo._dimensions(p, False)
+                    error = max(w, h) * (1 - math.cos(math.pi / (4 * _ARC_SEGMENTS))) / 2
                 rec = dict(
                     key=(des, pnum),
                     des=des,
@@ -158,6 +168,7 @@ class RealBoardTrialRouter:
                     net=str(p.get("net") or "").strip(),
                     layers=layers,
                     poly=poly,
+                    curve_error=error,
                     x=cx_p,
                     y=cy_p,
                 )
@@ -247,8 +258,8 @@ class RealBoardTrialRouter:
             if p["net"] == net and net != "":
                 continue
             for lay in p["layers"]:
-                self._stamp_poly(trk_block[lay], p["poly"], trk_inf, True)
-            self._stamp_poly(via_block, p["poly"], via_inf, True)
+                self._stamp_poly(trk_block[lay], p["poly"], trk_inf + p["curve_error"], True)
+            self._stamp_poly(via_block, p["poly"], via_inf + p["curve_error"], True)
 
         for lay, line, w, tnet in extra_tracks or []:
             if tnet == net:
@@ -444,7 +455,8 @@ class RealBoardTrialRouter:
                     return dict(failure, reason="RESERVED_REGION")
             for obstacle in self.pads:
                 if layer in obstacle["layers"] and obstacle["net"] != net:
-                    if trace.distance(obstacle["poly"]) < clearance_mil + radius - 1e-6:
+                    required = clearance_mil + radius + obstacle["curve_error"]
+                    if trace.distance(obstacle["poly"]) < required - 1e-6:
                         return dict(failure, reason="PAD_CLEARANCE", blocker=obstacle["key"])
             for lay, shape, r in self._copper(extra_tracks or [], extra_vias or [], exclude=net):
                 if layer == lay and trace.distance(shape) < clearance_mil + radius + r - 1e-6:
@@ -696,6 +708,7 @@ def place_and_escape_search(
 
     完全通用，不依赖特定型号或坐标。返回 Top-K 最紧凑且通过真实焊盘出线试算的候选位姿。
     """
+    board = geo.layout_geometry(board)
     comps = {str(c["des"]): c for c in (board.get("components") or []) if c.get("des")}
     if target_des not in comps or anchor_pad_key[0] not in comps:
         return []
@@ -707,17 +720,23 @@ def place_and_escape_search(
     )
     if not anchor_pad:
         return []
-    ax, ay, aang = current_poses[anchor_pad_key[0]]
-    abox = geo.pad_world_bbox(anchor_pad, ax, ay, aang)
-    acx, acy = (abox[0] + abox[2]) / 2.0, (abox[1] + abox[3]) / 2.0
+    anchor_pose = current_poses[anchor_pad_key[0]]
+    acx, acy, _ = geo._feature_pose(anchor_pad, anchor_pose)
     target_net = str(anchor_pad.get("net") or "").strip()
 
     # 匹配目标器件上属于同一网络的焊盘
     matching_pads = [
         p for p in (target_comp.get("pads") or []) if str(p.get("net") or "").strip() == target_net
     ]
-    if not matching_pads:
-        matching_pads = list(target_comp.get("pads") or [])[:1]
+    if not target_net or not matching_pads:
+        return []
+
+    # 锚点不随候选移动。缓存参考脚中心，避免每个位置重算相同外包框。
+    returns: dict[str, list[tuple[float, float]]] = {}
+    for pad in anchor_comp.get("pads") or []:
+        net = str(pad.get("net") or "").strip().upper()
+        if net in ("GND", "AGND", "DGND", "PGND", "VSS"):
+            returns.setdefault(net, []).append(geo._feature_pose(pad, anchor_pose)[:2])
 
     outline = _outline_polygon(board).buffer(-board_margin_mil)
     other_bodies = [
@@ -761,12 +780,11 @@ def place_and_escape_search(
                 blocked_union
             ):
                 continue
-            # 计算目标焊盘到锚点焊盘的真实中心距与边沿距
+            # 直接用焊盘中心评分。外包框仅作器件本体的保守排斥。
             best_pad_mm = math.inf
             best_pad_num = str(matching_pads[0].get("num"))
             for mp in matching_pads:
-                mbox = geo.pad_world_bbox(mp, cx, cy, rot)
-                mcx, mcy = (mbox[0] + mbox[2]) / 2.0, (mbox[1] + mbox[3]) / 2.0
+                mcx, mcy, _ = geo._feature_pose(mp, (cx, cy, rot))
                 dmm = math.dist((acx, acy), (mcx, mcy)) * MIL_MM
                 if dmm < best_pad_mm:
                     best_pad_mm = dmm
@@ -775,35 +793,10 @@ def place_and_escape_search(
             gnd_bonus_mm = 0.0
             for tp in target_comp.get("pads") or []:
                 tnet = str(tp.get("net") or "").strip().upper()
-                if tnet in ("GND", "AGND", "DGND", "PGND", "VSS"):
-                    tbox = geo.pad_world_bbox(tp, cx, cy, rot)
-                    tcx, tcy = (tbox[0] + tbox[2]) / 2.0, (tbox[1] + tbox[3]) / 2.0
-                    agnds = [
-                        p
-                        for p in (anchor_comp.get("pads") or [])
-                        if str(p.get("net") or "").strip().upper() == tnet
-                    ]
-                    if agnds:
-                        gd = min(
-                            math.dist(
-                                (tcx, tcy),
-                                (
-                                    (
-                                        geo.pad_world_bbox(gp, ax, ay, aang)[0]
-                                        + geo.pad_world_bbox(gp, ax, ay, aang)[2]
-                                    )
-                                    / 2.0,
-                                    (
-                                        geo.pad_world_bbox(gp, ax, ay, aang)[1]
-                                        + geo.pad_world_bbox(gp, ax, ay, aang)[3]
-                                    )
-                                    / 2.0,
-                                ),
-                            )
-                            * MIL_MM
-                            for gp in agnds
-                        )
-                        gnd_bonus_mm = gd * 0.4
+                if tnet in returns:
+                    xy = geo._feature_pose(tp, (cx, cy, rot))[:2]
+                    gd = min(math.dist(xy, ref) * MIL_MM for ref in returns[tnet])
+                    gnd_bonus_mm = gd * 0.4
             geometric_cands.append(
                 dict(
                     x_mil=round(cx, 2),

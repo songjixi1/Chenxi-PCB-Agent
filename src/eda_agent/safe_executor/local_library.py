@@ -17,7 +17,14 @@ from eda_agent.eda_adapter.records import Document, read_documents
 from eda_agent.historical_assets.module_check import check_module
 
 from . import standalone
-from .historical_source import SchematicSnapshot, _meta, folder_snapshot, host_pcbs
+from .historical_source import (
+    SchematicSnapshot,
+    _meta,
+    folder_snapshot,
+    host_pcbs,
+    read_library_documents,
+    reading_library,
+)
 from .local_design import record, refresh
 from .local_skill import NAME, Row, approve, get, parse_switches, put
 from .local_write import backup, exclusive
@@ -552,7 +559,7 @@ def definition_layouts(index: Path, profile: Row) -> Row:
     if not ids:
         return result
     for path in index.parent.rglob("*.epcb2"):
-        for doc in read_documents(path.read_bytes(), exported=True, split_library=True):
+        for doc in read_library_documents(path.read_bytes()):
             if doc.kind != "PCB" or doc.uuid not in ids:
                 continue
             try:
@@ -597,6 +604,14 @@ def _indexed_reuse(home: Path, data: Row) -> Row:
     if len(candidates) != 1:
         raise ValueError(
             f"匹配 {len(candidates)} 个候选，请明确指定 candidate_number（从 1 开始）或 candidate_id"
+        )
+    if (
+        number is None
+        and identifier is None
+        and candidates[0].get("match_kind") == "MATERIAL_REFERENCE"
+    ):
+        raise ValueError(
+            "这是按完整料号找到的参考，核实未命中词后请明确指定 candidate_number 或 candidate_id"
         )
     return _selected_reuse(home, data, candidates[0])
 
@@ -707,7 +722,7 @@ def _page_source(
     if pcb is None and pcb_id and not archive:
         # folder_snapshot 已核对清单，但仅保留主板 PCB，按定义板 ID 补读子板。
         for file in sorted(path.parent.rglob("*.epcb2")):
-            docs = read_documents(file.read_bytes(), exported=True, split_library=True)
+            docs = read_library_documents(file.read_bytes())
             pcb = next((d for d in docs if d.kind == "PCB" and d.uuid == pcb_id), None)
             if pcb:
                 if _meta(pcb).get("board") != board:
@@ -736,7 +751,6 @@ def _derive_from_library_page(home: Path, run: Path | None, data: Row) -> Row:
     )
     from eda_agent.eda_adapter.cbb_sch_layout import _circuit, _meta
     from eda_agent.eda_adapter.schematic_organizer import _load_snapshot
-    from eda_agent.historical_assets.project_parser import parse_layout_board
 
     from .local_bindings import bound_library
 
@@ -744,7 +758,7 @@ def _derive_from_library_page(home: Path, run: Path | None, data: Row) -> Row:
     candidate = data.get("candidate") or {}
     if not isinstance(candidate, dict):
         raise ValueError("candidate 须为 index 返回的单个候选对象")
-    from .catalog_notes import checked_proposals, require_active, update_note
+    from .catalog_notes import checked_proposals, material_warnings, require_active, update_note
     from .reuse_constraints import (
         channel_constraints,
         checked_constraints,
@@ -1037,7 +1051,13 @@ def _derive_from_library_page(home: Path, run: Path | None, data: Row) -> Row:
     if source_poses and anchor_des not in source_poses:
         missing.append(f"锚点 {anchor_des} 缺少对应 PCB 位姿，不用其他器件代替")
 
-    material_bindings: dict[str, Row] = dict(data.get("material_bindings") or {})
+    material_bindings: dict[str, Row] = data.get("material_bindings") or {}
+    if not isinstance(material_bindings, dict) or not all(
+        isinstance(item, dict) for item in material_bindings.values()
+    ):
+        raise ValueError(
+            'material_bindings 按来源位号传对象，如 {"C1":{"supplier_part":"C号","mpn":"完整型号","note":"选用依据"}}'
+        )
     save_proposals = switches["save_material_proposals"]
     use_proposals = switches["use_material_proposals"]
     if save_proposals or use_proposals:
@@ -1092,30 +1112,16 @@ def _derive_from_library_page(home: Path, run: Path | None, data: Row) -> Row:
     min_sx = min(p["x"] for p in template_parts)
     min_sy = min(p["y"] for p in template_parts)
 
-    host_comps: dict[str, Row] = {}
-    host_nets: dict[str, list[str]] = {}
-    if data.get("host_archive") or data.get("scan"):
-        from .local_design import record
+    from .reuse_context import _board, host_parts
 
-        host_arch = (
-            Path(str(data["host_archive"])).resolve(strict=True)
-            if data.get("host_archive")
-            else record(home, str(data["scan"])) / "before" / "board.epro2"
-        )
-        hb = parse_layout_board(host_arch)
-        for pad in hb.get("standalone_pads", []):
-            if pad.get("net"):
-                host_nets.setdefault(str(pad["net"]), [])
-        for comp in hb.get("components", []):
-            host_comps[str(comp["des"])] = comp
-            for pnum, net in (comp.get("pin_nets") or {}).items():
-                if net:
-                    host_nets.setdefault(str(net), []).append(f"{comp['des']}.{pnum}")
+    host_board, host_context = _board(home, data, live=False)
+    host_comps, host_nets = host_parts(host_board)
 
     derived_components: list[Row] = []
     preserved_wires: list[Row] = []
     pcb_target_poses: dict[str, list[float]] = {}
     missing_materials: list[Row] = []
+    applied_materials: dict[str, Row] = {}
     channel_summaries: list[Row] = []
     layout_channels: list[Row] = []
     used_des = set(host_comps.keys())
@@ -1134,14 +1140,12 @@ def _derive_from_library_page(home: Path, run: Path | None, data: Row) -> Row:
     # 原生母版实例化时，cbb_instantiate 会给带网标的内部线分配这个名称。
     # 旧式直接指定图页也须核对全部端点，不能只凭前缀封闭网络。
     instance_nets = {n for n in named if re.fullmatch(r"PRIVATE_[0-9A-F]{24}", n)}
-    if candidate or instance_nets:
-        # 只按历史端点是否跨越本次范围归类。完整页面上的单脚网络不自动视为对外接口。
+    if candidate or instance_nets or actual:
+        # 即使本次声明共享，也保留原板真实边界；声明本身不证明来源有外接点。
         for part in template_parts:
             for pin_id, name in part["pins"].items():
                 net = name.upper()
-                if net in port_evidence or (explicit_shared and net in retained_ports):
-                    continue
-                if not candidate and net not in instance_nets:
+                if net in port_evidence:
                     continue
                 group = partitions[(part["source_designator"], pin_id)][0]
                 outside = sorted(f"{d}.{p}" for d, p in group if d not in (members or page_members))
@@ -1214,15 +1218,43 @@ def _derive_from_library_page(home: Path, run: Path | None, data: Row) -> Row:
             source_to_target[src_des] = new_des
 
             bind = material_bindings.get(src_des) or material_bindings.get(base_des) or {}
-            lcsc = str(bind.get("supplier_part") or tp["supplier_part"] or "").strip()
-            mpn = str(bind.get("mpn") or tp["mpn"] or "").strip()
+            # 替换已标料器件时，不把原型号或原订货号拼进新的器件身份。
+            lcsc = str(bind.get("supplier_part") or "").strip()
+            mpn = str(bind.get("mpn") or "").strip()
+            if not (
+                (lcsc and tp["supplier_part"] and lcsc != tp["supplier_part"])
+                or (mpn and tp["mpn"] and mpn != tp["mpn"])
+                or (bind.get("library_uuid") and bind.get("device_name"))
+            ):
+                lcsc = lcsc or tp["supplier_part"]
+                mpn = mpn or tp["mpn"]
             val = str(bind.get("value") or tp["value"] or "").strip()
             pkg = str(bind.get("package") or tp["package"] or "").strip()
             library_uuid = str(bind.get("library_uuid") or "").strip()
             device_name = str(bind.get("device_name") or "").strip()
+            if bind:
+                # 记录真正采用的来源位号和目标位号，兼容原生库的 _1 后缀与多路改名。
+                if src_des not in applied_materials:
+                    applied_materials[src_des] = dict(
+                        bind,
+                        supplier_part=lcsc,
+                        mpn=mpn,
+                        value=val,
+                        package=pkg,
+                        previous={k: tp[k] for k in ("supplier_part", "mpn", "value", "package")},
+                        targets=[],
+                    )
+                applied_materials[src_des]["targets"].append(new_des)
             if not lcsc and not mpn and not (library_uuid and device_name):
                 missing_materials.append(
-                    dict(channel=prefix, source_designator=src_des, designator=new_des, value=val)
+                    dict(
+                        channel=prefix,
+                        source_designator=src_des,
+                        designator=new_des,
+                        value=val,
+                        package=pkg,
+                        source_pins=tp["pins"],
+                    )
                 )
 
             mapped_pins: dict[str, str] = {}
@@ -1253,7 +1285,7 @@ def _derive_from_library_page(home: Path, run: Path | None, data: Row) -> Row:
                     if mapped.upper() in allowed and mapped.upper() in host_nets_by_upper:
                         mapped = allowed[mapped.upper()]
                         shared_ports.add(mapped)
-                    elif channel_kind == "INTERNAL":
+                    elif channel_kind == "INTERNAL" and (candidate or nu in instance_nets):
                         ch_private.add(mapped)
                     elif not candidate or channel_kind == "EXTERNAL":
                         all_external_ports.add(mapped)
@@ -1393,6 +1425,7 @@ def _derive_from_library_page(home: Path, run: Path | None, data: Row) -> Row:
         source_board=page_to_board.get(target_sheet.document.uuid) or "",
         source_page_uuid=target_sheet.document.uuid,
         source_members=sorted(members or page_members),
+        host_context=host_context,
         verified_net_aliases=aliases,
         port_evidence=port_evidence,
         partial_page=subset,
@@ -1420,8 +1453,14 @@ def _derive_from_library_page(home: Path, run: Path | None, data: Row) -> Row:
         conditions_note=data.get("operating_conditions")
         or f"已派生原理图蓝图，PCB 位姿可用 {len(pcb_target_poses)}/{len(derived_components)} 件。尚未写入工程，须按原厂手册复核工况。",
     )
-    if save_proposals or use_proposals:
-        result_lib["applied_materials"] = material_bindings
+    if candidate.get("library_id"):
+        result_lib["source_reference"] = {
+            k: candidate[k] for k in ("library_id", "candidate_id", "source_type") if k in candidate
+        }
+    if applied_materials:
+        result_lib["applied_materials"] = applied_materials
+        if warnings := material_warnings(applied_materials):
+            result_lib["material_warnings"] = warnings
     if save_proposals or save_constraints:
         if save_proposals:
             result_lib["material_proposals_saved"] = False
@@ -1445,6 +1484,7 @@ def _derive_from_library_page(home: Path, run: Path | None, data: Row) -> Row:
     return result_lib
 
 
+@reading_library()
 def derive_reuse_plan(home: Path, run: Path, data: Row) -> Row:
     """T1.4：从单一母版、历史归档或历史库原生图页派生多路可接线实例，验证共享电源与私网隔离且无历史走线铜皮。"""
     switches = parse_switches(data)

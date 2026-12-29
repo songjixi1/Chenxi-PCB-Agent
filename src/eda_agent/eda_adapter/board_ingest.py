@@ -277,6 +277,21 @@ def _extract_fp_geom(fdoc: Any) -> dict[str, Any]:
                     w, h = float(dp.get("width") or 30), float(dp.get("height") or 30)
                 pw, ph = _rotated_bounds(w, h, angle)
                 pw, ph = max(pw, dw), max(ph, dh)
+                # 无编号圆形非金属化安装孔仍保留几何，图板比对时不能把回填的实体 ID 当脚号。
+                if (
+                    d.get("num") == ""
+                    and d.get("plated") is False
+                    and layer == 12
+                    and not d.get("netName")
+                    and not d.get("specialPad")
+                    and not d.get("padOffsetX")
+                    and not d.get("padOffsetY")
+                    and drill_type == "ROUND"
+                    and pad_type == "ELLIPSE"
+                    and hw > 0
+                    and hw == hh == dp.get("width") == dp.get("height")
+                ):
+                    item["mechanical_only"] = True
                 # w/h 保持封装局部投影语义；世界坐标从未投影铜尺寸一次旋转。
                 pads.append(
                     dict(

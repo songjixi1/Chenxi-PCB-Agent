@@ -246,6 +246,27 @@ def _read(doc: Document, view: Document | None = None, *, is_window: bool = Fals
     return routes
 
 
+def route_evidence(path: Path) -> Row:
+    """改版前只读一次，先确认基线可用于后续走线等价核验。"""
+    try:
+        routes = _read(_document(path))
+    except (OSError, ValueError, KeyError, TypeError, OverflowError, AttributeError) as exc:
+        return dict(checked=False, passed=False, reason=f"走线证据无效：{exc}")
+    result: Row = dict(
+        checked=True,
+        passed=not routes.invalid,
+        pcb_doc_uuid=routes.uuid,
+        counts=dict(routes.counts),
+    )
+    if routes.invalid:
+        first = routes.invalid[0]
+        result.update(
+            invalid=routes.invalid[:20],
+            reason=f"走线证据无效：{first['id']} {first['reason']}",
+        )
+    return result
+
+
 def compare_routes(expected: Path, actual: Path) -> Row:
     """只读。预期可取自计划目标或已核验的内存快照，实际可取自盘或重开归档。
 

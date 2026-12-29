@@ -24,6 +24,7 @@ from eda_agent.safe_executor import (
     local_live_ops,
     local_skill,
     local_write,
+    reuse_context,
 )
 
 
@@ -72,6 +73,8 @@ def lab(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[SimpleNames
         "parse_layout_board",
         lambda path: dict(components=[], archive_sha256=sha256(path.read_bytes()).hexdigest()),
     )
+    # 假归档只存切换标记。同步替换复用入口已导入的解析函数，避免依赖测试收集顺序。
+    monkeypatch.setattr(reuse_context, "parse_layout_board", project_parser.parse_layout_board)
     monkeypatch.setattr(generic_board, "layout_geometry", Mock(return_value={}))
     monkeypatch.setattr(local_design, "search", Mock(return_value=({"status": "ok"}, [])))
     monkeypatch.setattr(local_design, "ink_check", Mock(return_value={"clear": True}))

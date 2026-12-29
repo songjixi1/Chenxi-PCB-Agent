@@ -102,6 +102,9 @@ def exclusive(home: Path, index: Path, run: Path, recovery: Path | None = None) 
     finally:
         if verified.is_file():
             if recovery is not None:
+                if not lock.is_file() or get(lock) != dict(run=recovery.name, source=str(index)):
+                    guard.unlink()
+                    raise ValueError("核验结束时原冻结锁已变化，保留其他操作的锁")
                 lock.unlink()
             guard.unlink()
         elif not (run / "writing").exists():
@@ -756,7 +759,7 @@ def restore(
 
 
 def reconcile(home: Path, run: Path, data: Row, backend: LocalBatchBackend, env: Row) -> Row:
-    """只读对账，不重试、不恢复、不自动解锁。"""
+    """只读工程，不重发或恢复。仅对有完整保存及复验证据的布局重开超时结清原操作。"""
     previous = record(home, data["receipt"])
     if (previous / "consumed.json").exists():
         previous = record(home, get(previous / "consumed.json")["run"])
@@ -784,9 +787,11 @@ def reconcile(home: Path, run: Path, data: Row, backend: LocalBatchBackend, env:
     )
     result["receipt"] = previous.name
     if (previous / "native-write.json").is_file():
+        from .placement_reconcile import settle_timeout
         from .write_verification import reconcile_native
 
         reconcile_native(home, owner, run, previous, entry, disk, env, result)
+        settle_timeout(owner, run, previous, entry, disk, live, backend, result)
         return result
     if (previous / "plan.json").exists():
         from .layout_pose_evidence import pose_rows

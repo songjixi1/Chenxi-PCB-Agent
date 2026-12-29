@@ -1,4 +1,4 @@
-"""面向弱视觉/DeepSeek 类大模型的轻量文本空间视图、结构化摘要与自愈纠错提示。"""
+"""文本空间视图和面向当前操作的证据摘要、缺项提示。"""
 
 from __future__ import annotations
 
@@ -233,229 +233,232 @@ def build_schematic_page_maps(
 
 
 def build_error_fix_hint(action: str, error_msg: str, data: Mapping[str, Any] | None = None) -> Row:
-    """为失败结果生成直接可执行的中文自愈提示与最小 JSON 模板，避免弱模型陷入重复重试。"""
+    """只解释当前失败。原文留在 error，不复制路径、请求、器件或料号到建议中。"""
     msg = str(error_msg or "")
     low = msg.lower()
-    if "工程锁已存在" in msg or (
+    if "工程锁" in msg or (
         "/locks/" in low.replace("\\", "/") and ("winerror 183" in low or "errno 17" in low)
     ):
         return dict(
-            reason="工程锁已存在，工程正在写入、恢复或已冻结。",
-            next_step="请勿删锁或重复写入。先核实原操作是否结束，若已冻结，凭原操作号运行 reconcile 只读对账。",
+            reason="工程锁已存在，写入或恢复可能尚未结束。",
+            next_step="勿删锁或重发。若已冻结，凭原操作号运行 reconcile 只读对账。",
         )
-    if "重名" in msg or "多个" in msg and "历史" in msg:
+    if "回执已存在" in msg or "输出文件" in msg:
+        return dict(reason="回执路径不可用。", next_step="为 --output-file 指定新的可写文件名。")
+    if "历史" in msg and ("重名" in msg or "多个" in msg):
         return dict(
-            reason="本机存在多个同名历史模块库，无法猜测绑定哪一个。",
-            next_step="先运行 init --list-libraries 查看完整路径，再用 init --switch-library --source <准确路径> 绑定。",
+            reason="历史库有多个匹配。",
+            next_step="用 init --list-libraries 核对路径，明确要求换库才切换。",
             example_cmd="init --list-libraries",
         )
-    if "缺少目标工程" in msg or "未指定" in msg and "source" in low:
+    if "尚未绑定" in msg or "绑定库" in msg:
         return dict(
-            reason="当前尚未指定或记住目标工程路径。",
-            next_step="在命令中加上 --source <工程.eprj3完整路径>，或在输入 JSON 中提供 source 字段。",
-            example_json=dict(source=r"C:\路径\工程名\工程名.eprj3"),
+            reason="历史来源待核实。",
+            next_step="仅查指定历史板可给 index 传 --source。需要绑定库时再核对原库路径。",
         )
-    if "json" in low or "decode" in low or "请求须为" in msg:
+    if "当前工程不符" in msg or "工程身份" in msg or "目标不符" in msg:
         return dict(
-            reason="输入文件不是合法的 JSON 对象（PowerShell 5.1 的 Out-File/Set-Content 默认编码常导致乱码或引号损坏）。",
-            next_step="改用 Python Path('req.json').write_text(json.dumps(obj, ensure_ascii=False), encoding='utf-8') 写文件后再传 --input-file。",
+            reason="工程身份不一致。",
+            next_step="核对原工程与请求基线。仅明确要求改换目标才用 inspect --switch-project。",
         )
-    if action == "schematic":
+    if (
+        "首次使用请用 inspect" in msg
+        or "缺少目标工程" in msg
+        or ("未指定" in msg and "source" in low)
+    ):
         return dict(
-            reason=f"原理图操作参数或前置条件不满足：{msg}",
-            next_step="先跑 inspect_only=true 获取 page_name 与器件坐标，再用 mode='rewire' + placements 或 sections 执行。",
-            example_json=dict(
-                source="<工程.eprj3>",
-                page_name="电机驱动",
-                mode="rewire",
-                placements={"U1": {"x": 1150, "y": 620, "rotation": 0}},
-                execute=False,
-            ),
+            reason="缺少目标工程。",
+            next_step="用 --source 明确指定目标路径。仅查看其他工程可用 review。",
         )
-    if action == "synthesize":
+    if any(
+        s in low
+        for s in (
+            "json 对象",
+            "解析为合法 json",
+            "解码",
+            "decode",
+            "expecting value",
+            "expecting property name",
+            "extra data",
+        )
+    ):
         return dict(
-            reason=f"新增电路蓝图校验或执行未通过：{msg}",
-            next_step="确认 blueprint 内包含 name、allowed_host_nets、components（含合法 LCSC supplier_part 与 pins），并先传 execute=false 预检。",
-            example_json=dict(
-                scan="<inspect返回的scan编号>",
-                page_name="主控",
-                blueprint=dict(
-                    name="电池电压检测",
-                    allowed_host_nets=["12v", "VBAT_ADC", "GND"],
-                    components=[
-                        dict(
-                            designator="R901",
-                            value="33k",
-                            supplier_part="C25890",
-                            pins={"1": "12v", "2": "VBAT_ADC"},
-                        )
-                    ],
-                ),
-                execute=False,
-            ),
+            reason="输入文件编码或 JSON 结构需核实。",
+            next_step="核对 --input-file 的 UTF-8 编码，顶层应是一个 JSON 对象。",
         )
-    if action == "reuse":
+    if action == "schematic" and ("页" in msg or "page" in low):
         return dict(
-            reason=f"历史模块派生参数不完整：{msg}",
-            next_step="若从历史库原生图页派生，请提供 library_board（可先用 index 查到）和 channels（每路含 prefix、origin_x/y、port_map）。",
-            example_json=dict(
-                scan="<宿主scan>",
-                library_board="<历史库中的电路名>",
-                channels=[
-                    dict(prefix="CH1", origin_x=1000, origin_y=200, port_map={"IN1": "CH1_IN1"})
-                ],
-            ),
+            reason="目标图页待核实。",
+            next_step="核对原图页名称。可用 --inspect-only 读取图页和坐标。",
+            example_json=dict(archive="<工程.epro2>", inspect_only=True),
         )
-    if action == "eco":
+    if action == "eco" and ("改网" in msg or "图板冲突" in msg):
         return dict(
-            reason=f"工程改版规划或核验未通过：{msg}",
-            next_step="确认传了 scan（或 archive）与 intent，以及 remove_components / value_edits / add_subcircuit 至少一项。",
-            example_json=dict(
-                source="<工程.eprj3>",
-                scan="<宿主scan>",
-                intent="删除多余通道并新增模块",
-                remove_components=["U3"],
-                keep_components=["U1", "U2"],
-                execute=False,
-            ),
+            reason="预检发现计划外网表差异。",
+            next_step="核对 preflight.unplanned_pin_diffs 的位号、脚号和两端网名，保留非目标连接。",
         )
+    if action == "eco" and ("保护" in msg or "保留" in msg):
+        return dict(
+            reason="改版范围与保留项冲突。",
+            next_step="按 blockers 对照 remove_components 与受保护对象，勿扩大删除范围。",
+        )
+    if action == "eco" and ("archive" in low or "scan" in low):
+        return dict(
+            reason="改版基线待核实。", next_step="指定同版 archive 或 scan，仅传本次授权的变更。"
+        )
+    if action == "place" and "poses" in low:
+        return dict(
+            reason="布局输入不完整。", next_step="核对 poses 中的位号、坐标（mil）、角度和板面。"
+        )
+    if action == "synthesize" and ("蓝图" in msg or "blueprint" in low):
+        return dict(
+            reason="蓝图待核实。", next_step="核对 blueprint 各器件脚号、目的网及允许连接的宿主网。"
+        )
+    if action == "reuse" and ("channels" in msg or "图页" in msg):
+        return dict(
+            reason="图页派生输入待核实。", next_step="核对 channels 的原点、前缀和 port_map。"
+        )
+    if "未连接" in msg or "桥接" in msg:
+        return dict(
+            reason="客户端连接或版本待核实。", next_step="用 lceda-pro doctor 核对连接和桥接版本。"
+        )
+    if data and data.get("blockers"):
+        return dict(reason="存在阻塞项。", next_step="核对 blockers 的首项和对应目标。")
     return dict(
-        reason=msg or "命令执行失败",
-        next_step="请根据 error 与 references/deepseek_playbook.md 修正参数后重试，不要原样重复同一失败命令。",
+        reason="操作未通过。", next_step=f"按 error 定位失败项。参数用 {action} --help 核对。"
     )
 
 
+def _record_number(value: object) -> str:
+    """建议中只带操作号，不回显路径和自由文本。"""
+    if (
+        isinstance(value, str)
+        and len(value) <= 64
+        and value.isascii()
+        and value.replace("-", "").isalnum()
+    ):
+        return value
+    return ""
+
+
 def build_llm_guidance(action: str, result: Mapping[str, Any]) -> Row:
-    """为成功结果生成 1-2 句关键结论与下一步建议，降低弱模型跨步决策负担。"""
-    if result.get("reconcile") or result.get("phase") in ("writing", "post-save"):
+    """短提示仅引用已返回的证据。普通成功不安排后续流程。"""
+    live = result.get("live_execution") or {}
+    proof = result.get("reopened_verification") or {}
+    status = result.get("status") or live.get("status")
+    if (
+        result.get("reconcile")
+        or result.get("frozen")
+        or result.get("phase") in ("writing", "post-save")
+        or status in ("RECONCILE_REQUIRED", "PENDING_VERIFICATION", "TIMEOUT_UNKNOWN")
+        or live.get("status") in ("RECONCILE_REQUIRED", "PENDING_VERIFICATION", "TIMEOUT_UNKNOWN")
+    ):
+        number = _record_number(result.get("run"))
         return dict(
-            summary="执行结果需核对，停止该目标的新写入，不要按原请求重试。",
-            next_steps=[f"保留备份与失败回执，先只读对账。原操作号 {result.get('run')}"],
+            summary="写入状态未明。停止该目标的新写入，勿重发或自动恢复。",
+            next_steps=[
+                f"保留备份和回执，凭原操作号 {number} 只读对账。"
+                if number
+                else "保留备份和回执，只读核对磁盘差异。"
+            ],
         )
-    if action == "eco" and result.get("status") == "VERIFIED_PENDING_MATERIAL":
+    if action == "reuse" and (missing := result.get("missing_material_bindings")):
         return dict(
-            summary="ECO 已落盘并重开核验，物料待确认，尚未完整验收。",
-            next_steps=["可继续编辑草稿。按 material_warnings 核对改值件料号，补料后再验收。"],
+            summary=f"{len(missing)} 项缺少物料绑定。",
+            next_steps=[
+                "按 missing_material_bindings 的来源位号和引脚用途查原生库，核实型号、C 号、封装及工况，填 material_bindings 并在 note 留下选用理由，仅用于本次派生。"
+            ],
         )
-    if result.get("ok") is False:
+    if status == "FIXED_CONFLICT_NEEDS_DECISION":
         return dict(
-            summary=f"{action} 未通过：{result.get('error') or '请查看具体报错'}",
-            fix_hint=build_error_fix_hint(action, str(result.get("error") or ""), None),
+            summary="预留区与固定对象冲突。",
+            next_steps=["保持固定项不动，列出冲突位置和可选调整范围。"],
         )
+    if (
+        result.get("ok") is False
+        or result.get("validated") is False
+        or result.get("blockers")
+        or (result.get("passed") is False and status != "VERIFIED_PENDING_MATERIAL")
+    ):
+        blockers = result.get("blockers") or []
+        reason = result.get("error") or (blockers[0] if blockers else "")
+        hint = build_error_fix_hint(action, str(reason), result)
+        field = "blockers" if blockers else ("error" if reason else "核验明细")
+        return dict(summary=f"{action} 未通过，见 {field}。", fix_hint=hint)
+    if action == "eco" and status == "VERIFIED_PENDING_MATERIAL":
+        return dict(
+            summary="改值已重开核实，物料待确认，尚未完整验收。",
+            next_steps=[
+                "对照 reopened_verification.value_edits 与 material_warnings 核实旧料号。仅获换料授权才替换 Device。"
+            ],
+        )
+    if action in ("index", "note", "manual", "reuse") and status in (
+        "UNAVAILABLE",
+        "NO_MATCH",
+        "SEARCH_NEEDED",
+    ):
+        steps = {
+            "UNAVAILABLE": "核对 error 中的来源状态，不要自动新建或改绑库。",
+            "NO_MATCH": "核对候选条件。没有合适历史方案可独立设计。",
+            "SEARCH_NEEDED": "按准确型号、后缀和封装查原厂资料，核实原页和适用条件。",
+        }
+        return dict(summary=f"{action} 返回 {status}。", next_steps=[steps[status]])
     if action == "inspect":
-        scan = result.get("scan")
-        return dict(
-            summary=("已读同版缓存。" if result.get("cached") else "已完成工程实读与索引。")
-            + (
-                f"同一目标未变化时复用 scan={scan}。"
-                if scan
-                else "缺少原扫描号，不要将查询号用作 scan。"
-            ),
-            next_steps=[
-                '查看图页与空闲脚：inspect --json \'{"expand":["schematic_pages","ic_unused_pins"]}\'',
-                "整理原理图：schematic（先 inspect_only=true，再 mode='rewire'）",
-                "查历史库：index；补缺失电路：synthesize；PCB优化：explore",
-            ],
-        )
-    if action == "index" and result.get("candidates"):
-        return dict(
-            summary=f"检索到 {len(result['candidates'])} 个候选。仅参考不能当成可直接替换。",
-            next_steps=[
-                f"先核对成员、实际脚网与工况，再用 reuse 的 index_run={result.get('run')} 和 candidate_number 选择候选。图页用 channels 指定图纸原点、PCB 锚点和端口映射，独立母版用 instances。"
-            ],
-        )
-    if action == "reuse":
-        missing = result.get("missing_material_bindings") or []
-        steps: list[str] = []
-        if missing:
-            steps.append(
-                f"有 {len(missing)} 颗无立创料号器件，先在 material_bindings 中补齐 supplier_part 再落图。"
+        scan = _record_number(result.get("scan"))
+        origin = "同版缓存" if result.get("cached") else "工程实读"
+        if result.get("target_selected") is False:
+            step = "本次查看未切换修改目标。"
+        else:
+            step = (
+                "仅同一工程和同一磁盘版本可复用 scan。" if scan else "缺少扫描号，不用查询号代替。"
             )
-        elif result.get("synthesize_blueprint"):
-            layout = result.get("layout_evidence") or {}
-            key = result.get("run")
-            if result.get("ok"):
-                steps.append(
-                    f"新电路先 synthesize 传 reuse_run={key} 预检，核实端口再按授权执行。已有对应图板跳过接网。"
-                )
-                if layout.get("status") == "READY":
-                    steps.append(
-                        f"PCB 尚未写入。place 传 reuse_run={key} 核对物料、逐脚网络和 {layout['target_count']} 个位姿，先看预览。"
-                    )
-                else:
-                    steps.append(
-                        "PCB 未派生完整，请在 channels 中同时给 pcb_anchor_x_mil 与 pcb_anchor_y_mil。"
-                    )
-            else:
-                steps.append("蓝图校验未通过，先查 blueprint.blockers，不可直接写入。")
-        return dict(
-            summary=f"历史模块派生完成（校验通过={result.get('validated', result.get('ok'))}）。",
-            next_steps=steps or ["核对派生引脚映射与电源轨后继续落图或布局。"],
-        )
-    if action == "schematic":
-        mode = result.get("mode") or ("inspect" if result.get("pages") else "organize")
-        live = result.get("live_execution")
-        if live:
+        return dict(summary=f"{origin}。" + (f"scan={scan}" if scan else ""), next_steps=[step])
+    if action == "index" and result.get("candidates"):
+        return dict(summary=f"检索到 {len(result['candidates'])} 个候选，适用性待核实。")
+    if action == "reuse":
+        if result.get("card_error"):
             return dict(
-                summary=f"原理图实机执行完成（mode={mode}，等价核验={(result.get('reopened_netlist_equivalence') or result.get('netlist_equivalence') or {}).get('equivalent')}）。",
+                summary="已派生，保存卡片失败。", next_steps=["仅核对 card_error，勿重复派生。"]
+            )
+        if result.get("applied_materials"):
+            return dict(
+                summary="本次派生已选料，未写入图板。",
                 next_steps=[
-                    "若需继续微调局部坐标，可继续调用 schematic mode='rewire'；否则可进入 PCB explore/draft 阶段。"
+                    "核对 applied_materials 和端口。按委托用 reuse_run 落图，重开后对照实际位号、Device 与 BOM。"
                 ],
             )
-        return dict(
-            summary=f"原理图分析/预演完成（mode={mode}，未修改磁盘工程）。",
-            next_steps=["确认坐标与等价核验无误后，加 execute=true 与同基线 scan 即可实机落盘。"],
-        )
+        return dict(summary="已生成派生结果，未写入图板。")
     if action == "explore":
-        status = result.get("status")
-        if status == "FIXED_CONFLICT_NEEDS_DECISION":
-            return dict(
-                summary="预留区与固定接口/固定件存在硬冲突，已按规则停下，未擅自移动固定件。",
-                next_steps=["将冲突对象与可选调整方案（移区/换面/允许移动该接口）呈现给用户决定。"],
-            )
         if advice := result.get("routing_advice"):
-            decision = advice["decision"]
-            next_step = {
-                "DRAFT_CANDIDATE": "用 routing_advice.poses 生成草案，复核旁路、丝印、机械与未试探连接。",
-                "REVIEW_TRADEOFF": "有退化代价。先核对 costs 与模块优先级，未解决前保留原布局。",
-                "INCONCLUSIVE": "查看缺失端点、规则和试探预算，不以未知结果替代可通证据。",
-                "NO_FEASIBLE_PROBE": "查看淘汰原因和搜索范围，不从未试探或硬冲突稿中选取。",
-            }.get(decision, "保留原布局，按实际阻挡调整目标或搜索范围。")
+            advice_step = {
+                "REVIEW_TRADEOFF": "核对 costs 里的退化项和设计约束。",
+                "INCONCLUSIVE": "核实缺失端点、规则和试探预算。",
+                "NO_FEASIBLE_PROBE": "核对淘汰原因与搜索范围。",
+            }.get(advice.get("decision"))
             return dict(
-                summary=f"成组试算，未布线。{advice['summary']}",
-                next_steps=[next_step],
+                summary="已完成成组试算，未布线。", next_steps=[advice_step] if advice_step else []
             )
         if result.get("search"):
-            return dict(
-                summary="已生成几何候选，未完成成组可布线性对比。飞线短不代表可布通。",
-                next_steps=["排除 conflicts 非空的候选，用 search.sort=routing 做同端点试探。"],
-            )
-        return dict(
-            summary=status or "已处理探索请求，本次未进行成组候选选优。",
-            next_steps=["按本次实际输出核对，需比较候选时指定 search.sort=routing。"],
-        )
-    if action == "synthesize":
-        if result.get("live_execution"):
-            return dict(
-                summary="缺失电路已实机落图、同步 PCB 并完成独立重开双端核验。",
-                next_steps=[
-                    "可调用 schematic 整理图页美观度，或调用 explore/draft 安排新增器件 PCB 位置。"
-                ],
-            )
-        return dict(
-            summary="缺失电路参数计算与蓝图预检已完成（未改磁盘工程）。",
-            next_steps=["核对最坏工况、料号与接网无误后，加 execute=true 实机落图同步 PCB。"],
-        )
-    if action == "eco":
-        if result.get("live_execution"):
-            return dict(
-                summary="ECO 改版已实机落盘并完成三方端点重开核验。",
-                next_steps=["核对被删/保留/新增器件结果并向用户交付。"],
-            )
-        return dict(
-            summary="ECO 影响清单与原生脚本已生成（未改磁盘工程）。",
-            next_steps=[
-                "核对共享器件与保留通道保护无误后，加 execute=true 执行实机改版与三方核验。"
-            ],
-        )
-    return dict(summary=f"{action} 已完成。")
+            return dict(summary="已生成几何候选，未完成成组可布线性对比。")
+    if action in ("place", "schematic", "synthesize", "eco"):
+        if live:
+            if (
+                status != "VERIFIED"
+                or live.get("ok") is not True
+                or live.get("business_verified") is not True
+                or proof.get("passed") is False
+            ):
+                return dict(
+                    summary="重开验收证据不完整，不判通过。",
+                    next_steps=["只读核对 live_execution 与重开证据，勿自动重发。"],
+                )
+            drc = live.get("drc") or result.get("drc") or {}
+            if drc.get("classification") == "NOT_REQUESTED":
+                return dict(summary="已核实原理图重开结果，本次未请求 PCB DRC。")
+            if drc.get("passed") is False:
+                return dict(summary="已完成重开业务核验，原生 DRC 未通过。")
+            return dict(summary="已完成重开业务核验。")
+        if action == "eco" and result.get("verdict"):
+            return dict(summary="归档比对已返回，见 verdict 与 passed。")
+        return dict(summary="本次未执行工程写入。")
+    return dict(summary=f"{action} 已返回。")

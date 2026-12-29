@@ -1,4 +1,6 @@
-# 第二版共享工作台
+# 工作台与多人草稿接续
+
+仅在用户要查看、手调、批注或接续已有草稿时使用。普通对话说“继续”沿用当前任务，不自动查最近草稿、不打开网页、不触发试布。收到交接后先只读核实目标。草稿编辑、向原板提交、恢复备份是三种不同操作。
 
 一个项目可同时在本机浏览器和多个模型会话里处理。安装版使用 runtime.txt 登记的 Python 和安装时选定的个人目录。不同安装目标指定同一个 PersonalHome。开发版在启动进程前设同一个 EDA_AGENT_HOME。浏览器端口只绑定回环地址，不提供远程编辑或写板接口。
 
@@ -49,7 +51,7 @@
 $py = (Get-Content -LiteralPath (Join-Path $skill 'runtime.txt') -Raw).Trim()
 # 独立后台进程，读标准输出首行的 url 和 scope，记录工程路径
 & $py -I -m eda_agent.cli.local workbench --source $project
-# 每次继续先读，已有明确路径时带上路径
+# 明确接续工作台时先读，已有明确路径时带上路径
 $actor = '当前模型及会话名'
 $context = Join-Path $env:TEMP ("eda-" + [guid]::NewGuid() + ".json")
 & $py -I -m eda_agent.cli.local continue --source $project --actor $actor --brief --output-file $context
@@ -105,7 +107,7 @@ foreach ($view in $views) {
 
 在 PCB 点“电源域”核对支路。点进度栏“布线”设置功能、铜厚、电流和优先级。点网名看默认依据。四层的内层铜厚单独填写。试布后勾选“显示试布线路”，返回画布。选 L2 检查 GND 铜面和开窗，选 L3 检查各路电源。全部层或单层显示时，电源域中的玫红段是线段中心投影缺少相邻地铜的部分。供电、回流虚线只连已识别的端点。判断前核对具体地网、机械位置、换层和载流。详见 [试布与选稿](trial_route.md)。
 
-用户点“请 AI 优化布局”后会回原聊天说“继续”。先看 route_task.action。route_feedback 表示待复试，stale 表示已被手调或其他草稿更新取代，running 表示正在计算。hold 需先核对候选或待核写入。打开同一工程，避免按全局最后一次操作跨板接手。
+用户点“请 AI 优化布局”后可能回原聊天说“继续”。先读 `route_task.action`。仅 `route_feedback` 且当前版本匹配时提交复试。`stale` 表示已被手调或其他更新取代，`running` 表示正在计算，`hold` 需先核对候选或待核写入。不要按全局最后一次操作跨板接手。
 
 - routing.handoff.splits 提供异组代表焊盘、坐标和直距，missing_links 为尚缺连接数的下界。critical 记录逐层实走长度和线宽，reference_gaps 记录未覆盖投影及连续缺口位置，均以当前实际轨迹计算。at_mm 用毫米，画布位姿用 mil。ids 可映射到 related 的位姿、引脚和同网端点。
 - routing.territory 为网页同一版本的双面电源占区摘要，counts 列各网供电脚种子、占格数和争用格。相邻两域各记一次争用。它只反映空间影响，不可据此认定电气连通、实际铜宽或真实回流。没有此字段时不要补造。确认手动约束和机械保留，复试时保留相同线宽、优先级和层叠。

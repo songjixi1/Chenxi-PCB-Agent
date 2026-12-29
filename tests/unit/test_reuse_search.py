@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 
 from eda_agent.cli.brief import brief
-from eda_agent.safe_executor import module_catalog, reuse_flow
+from eda_agent.safe_executor import historical_source, module_catalog, reuse_flow
 from eda_agent.safe_executor.reuse_search import check_sources, group_options, match, rank, terms
 from eda_agent.workbench import module_extract
 
@@ -166,7 +166,7 @@ def test_native_page_uses_definition_pcb_and_rejects_mismatch(
         assert page_id == "definition" and "child" in pcbs
         return snap, pcb, board
 
-    monkeypatch.setattr(module_extract, "folder_snapshot", lambda path: snapshot)
+    monkeypatch.setattr(historical_source, "folder_snapshot", lambda path: snapshot)
     monkeypatch.setattr(
         module_extract, "get", lambda path: {"profile": {"pcbs": {"host": {}, "child": {}}}}
     )

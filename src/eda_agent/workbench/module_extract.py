@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import re
 from pathlib import Path
 from typing import Any
@@ -11,24 +10,16 @@ from eda_agent.circuit_composer.circuit_synthesis import build_subcircuit_bluepr
 from eda_agent.historical_assets.project_parser import parse_layout_board
 from eda_agent.module_engine.context_rules import build_dynamic_context
 from eda_agent.module_engine.manual_sources import ManualIndex
+from eda_agent.safe_executor import historical_source
 from eda_agent.safe_executor import module_catalog as catalog
 from eda_agent.safe_executor.connector_groups import connector_candidates
-from eda_agent.safe_executor.historical_source import folder_snapshot
 from eda_agent.safe_executor.local_bindings import bound_library
 from eda_agent.safe_executor.local_design import _framed_capacitors
 from eda_agent.safe_executor.local_library import _derive_from_library_page, _page_source
 from eda_agent.safe_executor.local_skill import get
 
 Row = dict[str, Any]
-
-
-def _fingerprint(path: Path) -> str:
-    if path.suffix.lower() == ".eprj3":
-        return str(folder_snapshot(path).archive_sha256)
-    if path.suffix.lower() == ".epro2":
-        with path.open("rb") as f:
-            return hashlib.file_digest(f, "sha256").hexdigest()
-    raise ValueError("只支持已保存的本地工程或重开归档")
+_fingerprint = historical_source.source_fingerprint
 
 
 def _label(candidate: Row, parts: Row) -> str:
@@ -152,7 +143,7 @@ def _frame_candidates(candidates: list[Row], groups: list[Row], parts: Row) -> l
         for net in names:
             endpoints.setdefault(net, set()).add(ref)
     known = {(c["page"], c["frame_id"]) for c in exact}
-    complete = []
+    complete: list[Row] = []
     for group in groups:
         refs = set(group["members"])
         if (group["page"], group["frame_id"]) in known or any(not nets[r] for r in refs):
@@ -284,7 +275,14 @@ def scan_board(path: Path, board: Row, modules: list[Row]) -> list[Row]:
     return out
 
 
-def _ports(board: Row, record: Row, result: Row, missing: list[str]) -> Row:
+def _ports(
+    board: Row,
+    record: Row,
+    result: Row,
+    missing: list[str],
+    *,
+    port_notes: list[str] | None = None,
+) -> Row:
     # 原图只按导线端点查名会漏掉接在同一线段中间的引脚。这里沿用派生器
     # 已核实的图板实际连接，用跨模块端点判断边界，包括供电和地。
     parts = record["parts"]
@@ -314,7 +312,11 @@ def _ports(board: Row, record: Row, result: Row, missing: list[str]) -> Row:
         outside = sorted(endpoints[net] - names)
         kind = "EXTERNAL" if outside else "INTERNAL" if len(names) > 1 else "UNRESOLVED"
         if kind == "UNRESOLVED":
-            missing.append(f"{net} 仅找到一个接点，需核对端口")
+            note = f"{net} 仅找到一个接点，需核对端口"
+            missing.append(note)
+            if port_notes is not None and net not in unknown:
+                # 来源检索可单列端口疑问。工作台提取和入库仍按原始缺项检查。
+                port_notes.append(note)
         ports[net] = dict(
             kind=kind,
             inside_pins=sorted(names),
@@ -419,7 +421,7 @@ def _preview_board(path: Path, candidate: Row) -> Row:
     page = candidate.get("page")
     if path.suffix.lower() != ".eprj3" or not page:
         return parse_layout_board(path)
-    snap = folder_snapshot(path)
+    snap = historical_source.folder_snapshot(path)
     if snap.archive_sha256 != candidate["source_sha256"]:
         raise ValueError("历史来源已变化，请重新检索并核对模块")
     if sum(s.document.uuid == page for s in snap.sheets) != 1:
@@ -484,7 +486,7 @@ def preview(home: Path, archive: Path, candidate: Row, title: str) -> Row:
         bound_library(home) if (home / "library.json").exists() else {"library_id": "preview-only"}
     )
     record = catalog._from_result(marker, result, request)
-    snap = folder_snapshot(path) if path.suffix.lower() == ".eprj3" else None
+    snap = historical_source.folder_snapshot(path) if path.suffix.lower() == ".eprj3" else None
     if (
         not record
         or set(record["parts"]) != set(refs)
@@ -499,7 +501,8 @@ def preview(home: Path, archive: Path, candidate: Row, title: str) -> Row:
         missing.append("PCB 位姿未完整匹配")
     if result.get("copper_free_verified") is not True:
         missing.append("未核实历史走线与铜皮已排除")
-    ports = _ports(board, record, result, missing)
+    port_notes: list[str] = []
+    ports = _ports(board, record, result, missing, port_notes=port_notes)
     record["ports"] = sorted(n for n, v in ports.items() if v["kind"] == "EXTERNAL")
     if snap and not record["lines"]:
         _preview_lines(record, snap)
@@ -536,6 +539,7 @@ def preview(home: Path, archive: Path, candidate: Row, title: str) -> Row:
         missing=list(dict.fromkeys(material_missing + missing)),
         material_missing=material_missing,
         blocking_missing=list(dict.fromkeys(missing)),
+        port_notes=port_notes,
         ports=ports,
         result=result,
         request=request,

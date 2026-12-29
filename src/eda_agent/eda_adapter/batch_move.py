@@ -18,9 +18,11 @@ from tempfile import TemporaryDirectory
 from typing import Any
 
 from . import _live_scope as live
+from .board_ingest import extract_generic_board_from_snapshot
 from .capture import _archive, _read
 from .client import Client, _blank_session, _mode, _object, _owned, _scratch, _value
-from .offline import _read_netlist, code_size, read_live_board
+from .offline import _match_live_board, _read_netlist, code_size
+from .schematic import inspect_export
 from .write_permit import require_write
 
 _UUID_RE = re.compile(r"^[0-9a-f]{16,32}$")
@@ -475,12 +477,91 @@ def read_copy_snapshot(
     return _decode_snapshot(copy_ref, snap, include_archive, limit)
 
 
+_EMPTY_PAD = {
+    "": {"name": "", "number": "", "net": "", "pinClass": "", "pinDifferentialPairClass": ""}
+}
+
+
+def _normalize_mounting_holes(
+    pcb: dict[str, Any],
+    sch: dict[str, Any],
+    poses: tuple[LiveComponentPose, ...],
+    archive: bytes,
+    pcb_uuid: str,
+    limit: int,
+) -> None:
+    """仅将同次归档、图板身份和实测位姿共同确认的纯机械孔占位投影为空引脚表。"""
+    components = pcb.get("components")
+    if not isinstance(components, dict):
+        return
+    pending = {
+        uid: c
+        for uid, c in components.items()
+        if isinstance(c, dict) and c.get("pinInfoMap") == _EMPTY_PAD
+    }
+    if not pending:
+        return
+    snapshot = inspect_export(archive, max_bytes=limit)
+    board = extract_generic_board_from_snapshot(
+        snapshot, archive_sha256=snapshot.archive_sha256, target_pcb_uuid=pcb_uuid
+    )
+    by_uid = {p.unique_id: p for p in poses}
+    for uid, component in pending.items():
+        pose = by_uid.get(uid)
+        matches = [c for c in board["components"] if c.get("uid") == uid]
+        symbol = sch["components"].get(uid)
+        props = component.get("props")
+        if not pose or len(matches) != 1 or not isinstance(symbol, dict):
+            continue
+        part = matches[0]
+        pads = part.get("pads")
+        if (
+            part.get("fp_verified") is not True
+            or part.get("fp_reference_conflict")
+            or part.get("pid") != pose.primitive_id
+            or part.get("des") != pose.designator
+            or part.get("pin_nets") != {"": ""}
+            or not pads
+            or not all(
+                p.get("mechanical_only") is True
+                and p.get("net") == ""
+                and not p.get("net_conflict")
+                for p in pads
+            )
+            or symbol.get("pinInfoMap") != {}
+            or not isinstance(props, dict)
+            or not isinstance(symbol.get("props"), dict)
+        ):
+            continue
+        identity = {
+            "Unique ID": uid,
+            "Designator": pose.designator,
+            "Device": props.get("Device"),
+            "Footprint": part.get("fp_uuid"),
+            "Add into BOM": "no",
+        }
+        if all(
+            isinstance(v, str) and v.strip() and props.get(k) == symbol["props"].get(k) == v
+            for k, v in identity.items()
+        ):
+            component["pinInfoMap"] = {}
+
+
 def _decode_snapshot(
     copy_ref: BatchCopyRef, snap: dict[str, object], include_archive: bool, limit: int
 ) -> LiveBoardSnapshot:
     archive_bytes = _archive(snap, limit) if include_archive else None
     poses = _parse_poses(snap.get("live"))
-    netlist, _ = read_live_board(snap.get("pcbNetRaw"), [{"unique_id": p.unique_id} for p in poses])
+    raw = snap.get("pcbNetRaw")
+    if not isinstance(raw, str):
+        raise ValueError("缺少完整的主板网表或器件清单")
+    netlist = _read_netlist(raw.encode("utf-8"))
+    schematic = live.sch_netlist(snap.get("sch"))
+    if archive_bytes:
+        _normalize_mounting_holes(
+            netlist, schematic, poses, archive_bytes, copy_ref.pcb_doc_uuid, limit
+        )
+    _match_live_board(netlist, [{"unique_id": p.unique_id} for p in poses])
     drc_raw = snap.get("drcSummary")
     drc_summary = dict(drc_raw) if isinstance(drc_raw, dict) else None
     details = snap.get("drcDetails")
@@ -492,7 +573,7 @@ def _decode_snapshot(
         account_uuid=copy_ref.account_uuid,
         poses=poses,
         pcb_netlist=netlist,
-        schematic_netlist=live.sch_netlist(snap.get("sch")),
+        schematic_netlist=schematic,
         schematic_uuid=copy_ref.schematic_uuid,
         page_uuids=copy_ref.page_uuids,
         drc_summary=drc_summary,

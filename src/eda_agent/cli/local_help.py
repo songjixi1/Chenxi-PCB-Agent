@@ -4,10 +4,20 @@ import argparse
 
 # 动作名对应用途、常用参数及输入提示。优先给出预览调用，避免混淆草稿和原板。
 GUIDES: dict[str, tuple[str, str, str]] = {
+    "drive-review": (
+        "按需测量功率器件、采样保护参数或实际铜路径，不启动编辑器",
+        """--source 工程.epro2 --json '{"paths":{"source":"R1.1","target":"R2.1"}}' --brief""",
+        "任选 compatibility、parameters、paths。也可给 --input-file 和 --output-file。见 references/board_audit.md。",
+    ),
+    "material-audit": (
+        "只读核对真实物料、图板器件、采购数量与本地封装变体",
+        "--source 工程.epro2 --output-file 新报告.json --brief",
+        "可选 --input-file 配置 bom、variants、expected 与 expected_scope。见 references/design_workflow.md。",
+    ),
     "board-audit": (
         "归档与制造层只读复核",
         "--source 工程.epro2 --input-file 核查.json --output-file 新报告.json --brief",
-        "可选配置含 gerber、previous、evidence。无制造包只报告归档。详见 references/board_audit.md。",
+        "可选 gerber、previous、evidence、materials、required_evidence、drive。无制造包时跳过制造层。详见 references/board_audit.md。",
     ),
     "routers": (
         "本机布线器管理",
@@ -20,11 +30,11 @@ GUIDES: dict[str, tuple[str, str, str]] = {
         "省略 --router 用默认引擎，或单次用 --router-config 引擎.json。archive 为归档或分文件工程，cases 最多三案。默认试铺 GND，四层用 grid 并传 L3 电源网 power_nets。详见 references/trial_route.md。",
     ),
     "show": (
-        "展开已存回执",
+        "精确查已存回执中的位号、网络和字段",
         "--input-file 新回执.json --ref U1 --net GND --field todo",
-        "仅离线读回执，读取成功不代表原动作成功。--field 按路径取值，数组从 0 开始。"
-        "对 continue 或 handoff 完整回执，--ref 按位号查器件，--net 按网名查端点。"
-        "三种参数可混用、重复，位号和网名按原文精确匹配。",
+        "普通字段可直接读 JSON。--field 按路径取值，数组从 0 开始。"
+        "对 continue 或 handoff 完整回执可重复传 --ref、--net，精确保留同名件与同脚多盘。"
+        "查询成功不代表原动作成功。",
     ),
     "workbench": (
         "打开本机工作台",
@@ -32,7 +42,7 @@ GUIDES: dict[str, tuple[str, str, str]] = {
         "在后台运行，端口自动分配。网页操作只改共享草稿。详见 references/workbench.md。",
     ),
     "continue": (
-        "读取草稿增量",
+        "接续工作台草稿",
         "--scope 草稿标识 --actor 会话名 --brief --output-file 新回执.json",
         "也可用 --source 指定工程。先核对基线、busy、手调与批注。用 show 按位号或网名取详情。接续不授权写板。",
     ),
@@ -41,18 +51,26 @@ GUIDES: dict[str, tuple[str, str, str]] = {
         "--input-file 请求.json --brief --output-file 新回执.json",
         '查看详情用 {"scope":"草稿标识","details":true}。修改需核对版本，见 references/workbench.md。',
     ),
-    "doctor": ("检查环境", "", "优先用 lceda-pro doctor 和 lceda-pro mode query。"),
+    "doctor": (
+        "诊断本机运行环境",
+        "",
+        "仅查连接或模式优先用 lceda-pro doctor 或 lceda-pro mode query。这里还核对本地工程目录。",
+    ),
     "init": (
-        "初始化或选库",
+        "初始化或选择历史模块库",
         "--list-libraries",
-        "列库不建库。明确换库用 --switch-library --source 库.eprj3。自动初始化可能新建库。",
+        "查料无需初始化。列库不建库，自动初始化可能新建库。明确换库用 --switch-library --source 库.eprj3。",
     ),
     "create": (
         "新建本地工程",
         "--input-file 新建.json",
         "需明确委托新建，直接创建工程。提供 name，板框用 width_mm、height_mm，图页用 pages。",
     ),
-    "layers": ("检查制板图层", "--source 工程.eprj3", "核实原生导出图层，分面检查。"),
+    "layers": (
+        "核对实际出图与分面丝印",
+        "--source 工程.eprj3",
+        "只读层叠或导出 Gerber 可用原生 API。此处对照全图、文字和开窗。",
+    ),
     "mechanical": (
         "检查三维装配",
         "--input-file 检查.json",
@@ -61,7 +79,7 @@ GUIDES: dict[str, tuple[str, str, str]] = {
     "inspect": (
         "实读并索引工程",
         "--source 工程.eprj3 --brief --output-file 实读.json",
-        "首次会记忆工程。只读其他工程用 review，明确换目标才加 --switch-project。",
+        "首次实读会记忆工程。仅查单脚可用原生 CLI。只读其他工程用 review，明确换目标才加 --switch-project。",
     ),
     "review": (
         "只读检查工程",
@@ -82,8 +100,8 @@ GUIDES: dict[str, tuple[str, str, str]] = {
     "index": (
         "检索历史模块",
         "--input-file 查询.json --brief --output-file 候选.json",
-        '查询文件例如 {"query":"电机"}。默认查绑定库，指定历史工程加 --source。'
-        "只检索不入库。核对差异后把 run 和 candidate_number 交给 reuse。",
+        '例如 {"query":"电机驱动","preview_limit":1}。无查询词时浏览绑定库。指定旧工程加 --source。'
+        "只检索不入库。需要派生时，reuse 用 index_run 和 candidate_number 引用候选。",
     ),
     "legacy": (
         "预览或导入旧母版",
@@ -103,34 +121,33 @@ GUIDES: dict[str, tuple[str, str, str]] = {
     "reuse": (
         "派生图板蓝图",
         "--input-file 派生.json --brief --output-file 蓝图.json",
-        "按 index_run 与 candidate_number 选已核实来源，图页或归档用 channels，母版用 instances。"
-        "核对逐脚、锚点和供电域。仅要求收藏时加 save_card。按 card_id 补料可用 material_bindings，"
-        "明确保存建议才用 save_material_proposals，核对工况后用 use_material_proposals。见 references/cbb_and_eco.md。",
+        "按 index_run 与 candidate_number 选候选，或用 --source 指定历史板。图页或归档用 channels，母版用 instances。"
+        "核对脚网、锚点和供电域。按来源位号查原生库补 material_bindings，用 part_name 保留原生品名、note 记录依据。修改时传 reuse_run 和变更位号整行。仅明确要求收藏时加 save_card。见 references/cbb_and_eco.md。",
     ),
     "synthesize": (
         "预检或落图接网",
         "--source 工程.eprj3 --input-file 设计.json --dry-run",
-        "传 blueprint 或 reuse_run、reuse_runs，指定 page_name。授权执行后重开核对图板逐脚网络。",
+        "传 blueprint 或 reuse_run、reuse_runs。可直接追加 components 或 host_pin_links，用 scan 或目标工程预演。选料用原生库。重开按 ports 核对实际接点。",
     ),
     "schematic": (
         "检查或整理原理图",
         "--source 工程.eprj3 --page 图页名 --inspect-only",
-        "先只读诊断，也可指定 .epro2。整理需保留图框与用户标注，重开核对引脚网络。",
+        "少量图元可直接用原生 API。批量整理时保护图框和批注，重开核对脚网。可用 archive 或 scan 指定基线。",
     ),
     "place": (
         "预检或落板布局",
         "--source 工程.eprj3 --input-file 布局.json --dry-run",
-        "用 poses 指定位姿或传 reuse_run、reuse_runs。坐标用 mil。明确授权执行后重开核对位姿与网表。",
+        "单件可用原生 API。批量传 poses（mil）、reuse_run 或 reuse_runs。落图后用 reopened_run 和 auto_fit=true 试排，place_run 续用预演，poses 可单独覆盖。默认只整理目标位号。核对位姿、非目标和制版。",
     ),
     "eco": (
         "预检或执行改版",
         "--input-file 改版.json --dry-run",
-        "用 archive 或 scan 指定基线。授权执行前核对目标，重开后查端点、保留件和料号。用 --brief 配合 --output-file 查看差异。",
+        "用 archive 或 scan 指定基线。改值不等于换料，replace_device 仅限明确授权的换料。重开后核对端点、保留件和实际料号。",
     ),
     "manual": (
-        "查器件手册",
+        "摘录并核实手册图页",
         "--input-file 手册.json",
-        '例如 {"scan":"实读号","part":"U1","pages":[1]}，也可传 url 和 pages。核对封装与原页。',
+        '按型号后缀、封装和手册版本核对原页。需要存证时给 url 和 pages，或用 {"scan":"实读号","part":"U1","pages":[1]}。',
     ),
     "draft": (
         "生成布局草案",
@@ -150,7 +167,7 @@ GUIDES: dict[str, tuple[str, str, str]] = {
     "restore": (
         "恢复工程备份",
         "--input-file 恢复.json",
-        "先 reconcile 对账。用 receipt 指定原写入号，明确获准恢复后才确认，禁止覆盖后续编辑。",
+        "用 receipt 指定原写入号。写入状态未明时先 reconcile 只读对账。仅明确授权才恢复，禁止覆盖后续编辑。",
     ),
     "remember": (
         "提取个人母版",

@@ -40,6 +40,7 @@ def _copy_support_files(repo: Path, target: Path, *, with_examples: bool) -> Non
     if with_examples:
         shutil.copyfile(repo / "scripts/try_examples.ps1", target / "try_examples.ps1")
         names = ["README.md", "verify.py", "同题复核.md"]
+        names.extend(["workbench-demo/README.md", "workbench-demo/run.py"])
         for folder in ("check-layout", "power-sense", "desktop-climate", "history-reuse"):
             names.extend([f"{folder}/README.md", f"{folder}/run.py"])
         names.extend(

@@ -3,6 +3,11 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
+from functools import cached_property, lru_cache
 from io import BytesIO
 from pathlib import Path
 from typing import Any
@@ -179,6 +184,46 @@ def _merge_document(docs: dict[str, Document], doc: Document, merged: list[str])
     merged.append(f"{doc.kind} {doc.uuid}")
 
 
+def _split_documents(data: bytes) -> tuple[Document, ...]:
+    return read_documents(data, exported=True, split_library=True)
+
+
+_decoder: ContextVar[Callable[[bytes], tuple[Document, ...]]] = ContextVar(
+    "history_decoder", default=_split_documents
+)
+
+
+def read_library_documents(data: bytes) -> tuple[Document, ...]:
+    return _decoder.get()(data)
+
+
+@contextmanager
+def reading_library() -> Iterator[None]:
+    """只合并一次只读检索中相同字节的解码。每次仍实读文件、核对目录与版本。"""
+    if _decoder.get() is not _split_documents:
+        yield
+        return
+    decode = lru_cache(maxsize=128)(_split_documents)
+    token = _decoder.set(decode)
+    try:
+        yield
+    finally:
+        _decoder.reset(token)
+        decode.cache_clear()
+
+
+def source_fingerprint(path: Path) -> str:
+    """工作台和 CLI 采用相同的历史来源指纹。"""
+    from hashlib import file_digest
+
+    if path.suffix.lower() == ".eprj3":
+        return str(folder_snapshot(path).archive_sha256)
+    if path.suffix.lower() == ".epro2":
+        with path.open("rb") as f:
+            return file_digest(f, "sha256").hexdigest()
+    raise ValueError("只支持已保存的本地工程或重开归档")
+
+
 def folder_snapshot(path: Path) -> SchematicSnapshot:
     """用清单核对分文件文档集合。重复的库资源仅在内容相同时折叠，不制作导入包。"""
     from hashlib import sha256
@@ -205,7 +250,7 @@ def folder_snapshot(path: Path) -> SchematicSnapshot:
         if file.suffix.lower() == ".eprj3":
             manifest = json.loads(data.decode("utf-8-sig"), object_pairs_hook=_unique)
             continue
-        for doc in read_documents(_split_stream(data), exported=True, split_library=True):
+        for doc in read_library_documents(_split_stream(data)):
             _merge_document(docs, doc, merged)
     if not isinstance(manifest, dict) or manifest.get("cbb_project"):
         raise ValueError("需要宿主工程归档或本地清单")
@@ -260,6 +305,25 @@ def folder_snapshot(path: Path) -> SchematicSnapshot:
         raise ValueError("请提供唯一宿主主板归档")
     documents = tuple(d for d in documents if d.kind != "PCB" or d == hosts[0])
     return SchematicSnapshot(digest.hexdigest(), documents, pages, tuple(owners), tuple(merged))
+
+
+@dataclass(frozen=True)
+class BoardRead:
+    """单次只读请求共享一次宿主解析。不能跨请求复用，也不能代替写后重开或最终验版。"""
+
+    path: Path
+
+    @cached_property
+    def snapshot(self) -> SchematicSnapshot:
+        if self.path.suffix.lower() == ".eprj3":
+            return folder_snapshot(self.path)
+        return _archive_host(self.path)
+
+    @cached_property
+    def board(self) -> dict[str, Any]:
+        return historical_board(
+            self.snapshot, archive_sha256=self.snapshot.archive_sha256, project_name=self.path.stem
+        )
 
 
 def _archive_host(path: Path) -> SchematicSnapshot:

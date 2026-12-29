@@ -173,7 +173,24 @@ def _check_eco_baseline(
         matched = planned.design_digest == before_design
     if not matched:
         raise ValueError("ECO 计划与目标工程写前图板不一致，尚未写入，请按当前实读重算")
+    # 有客户端双端网表时，再独立核查同次实读的保留引脚，防止几何解析掩盖真实连接。
+    native = None
+    live_path = before.parent / "live.json"
+    live = get(live_path) if live_path.is_file() else {}
+    if "schematic_netlist" in live or "pcb_netlist" in live:
+        from .native_equivalence import verify_native
+
+        changes = plan.get("preflight", {}).get("planned_net_changes", [])
+        native = verify_native(live, planned_changes=frozenset((d, p) for d, p in changes))
+        if not native["passed"]:
+            sample = "、".join(
+                f"{row['designator']}.{row['pin']} {row['pcb']} → {row['schematic']}"
+                for row in native["diffs"][:6]
+            )
+            reason = sample or native.get("reason") or "缺少可核对的引脚"
+            raise ValueError(f"ECO 写前原生网表冲突，尚未写入：{reason}")
     return dict(
+        native=native,
         source_sha256=planned.archive_sha256,
         before_sha256=actual.archive_sha256,
         before_design=before_design,
@@ -190,6 +207,7 @@ def execute_script_with_backup_and_reopen(
     *,
     action_label: str,
     eco_plan: Row | None = None,
+    placement_sha256: str | None = None,
     reusable_before_archive: Path | None = None,
     reusable_before_disk: dict[str, str] | None = None,
     include_reopen_drc: bool = True,
@@ -205,7 +223,10 @@ def execute_script_with_backup_and_reopen(
     import shutil
 
     if action_label == "eco" and (
-        not eco_plan or not eco_plan.get("validated") or eco_plan.get("blockers")
+        not eco_plan
+        or not eco_plan.get("validated")
+        or eco_plan.get("blockers")
+        or eco_plan.get("preflight", {}).get("passed") is not True
     ):
         raise ValueError("ECO 执行缺少已通过预检的计划")
     target = target_project.resolve(strict=True)
@@ -291,6 +312,7 @@ def execute_script_with_backup_and_reopen(
                     source=str(target),
                     account=env.get("account_uuid"),
                     drc_required=include_reopen_drc,
+                    **({"placement_sha256": placement_sha256} if placement_sha256 else {}),
                 ),
                 new=True,
             )
@@ -327,14 +349,32 @@ def execute_script_with_backup_and_reopen(
         put(run / "post.json", after_disk)
 
         # 独立新会话重开回读，确证落盘与实际图板结果
-        reopened_live = snapshot(
-            backend,
-            target,
-            env,
-            run / "reopened",
-            include_drc=include_reopen_drc,
-            retain_incomplete_drc=True,
-        )
+        try:
+            reopened_live = snapshot(
+                backend,
+                target,
+                env,
+                run / "reopened",
+                include_drc=include_reopen_drc,
+                retain_incomplete_drc=True,
+            )
+        except Exception as exc:
+            # 接口层的 TIMEOUT_UNKNOWN 也可能是其他写后异常。只标记独立读回时的真超时。
+            if action_label == "pcb_place" and placement_sha256:
+                from .placement_reconcile import is_reopen_timeout
+                from .stage1_ledger import digest
+
+                if is_reopen_timeout(exc):
+                    put(
+                        run / "reopen-timeout.json",
+                        dict(
+                            stage="reopen",
+                            placement_sha256=placement_sha256,
+                            post_sha256=digest(after_disk),
+                        ),
+                        new=True,
+                    )
+            raise
         if projects.folder_files(target.parent) != after_disk:
             raise ValueError("独立重开回读期间工程磁盘发生变化")
 
@@ -567,13 +607,13 @@ def execute_pcb_placement_and_reopen(
 ) -> Row:
     """通用 PCB 布局写前预检、真机批量落盘、丝印整理与独立重开核验。"""
     import json
-    import math
     from copy import deepcopy
 
     from eda_agent.historical_assets.project_parser import parse_layout_board
     from eda_agent.pcb_organizer.electrical_layout_audit import audit_electrical_layout
     from eda_agent.pcb_organizer.generic_board import (
         apply_component_pose,
+        fixed_text_risk_delta,
         layout_geometry,
         organize_silkscreen,
     )
@@ -587,12 +627,14 @@ def execute_pcb_placement_and_reopen(
 
     from .local_audit import return_path_review
     from .local_design import poses as board_poses
-    from .write_verification import evaluate_drc, evaluate_layout_acceptance, finish_live_write
+    from .write_verification import evaluate_layout_acceptance, finish_live_write
 
     switches = parse_switches(data)
     target = target_project.resolve(strict=True)
     raw_poses = data.get("poses")
     has_history = "reuse_run" in data or "reuse_runs" in data
+    if switches["auto_fit"] and not has_history:
+        raise ValueError("试排历史模块需给出 reuse_run 或已验证落图的 reopened_run")
     if not has_history and (not isinstance(raw_poses, dict) or not raw_poses):
         raise ValueError("place 动作需要非空的 poses 字典（位号 -> 位姿）")
 
@@ -631,6 +673,20 @@ def execute_pcb_placement_and_reopen(
 
         raw_poses, history_proofs = merge_poses(home, data, comps_before)
     assert isinstance(raw_poses, dict)
+    if not raw_poses:
+        raise ValueError("未选择需要调整的器件")
+    fit_report = prepared_silk = None
+    if switches["auto_fit"]:
+        from .place_context import suggest
+
+        raw_poses, fit_report, prepared_silk = suggest(
+            home,
+            data,
+            board_before,
+            raw_poses,
+            history_proofs,
+            switches,
+        )
     planned_poses = dict(board_poses(board_before))
     moves_payload: list[Row] = []
     target_meta: dict[str, tuple[float, float, float, int]] = {}
@@ -672,18 +728,31 @@ def execute_pcb_placement_and_reopen(
     changed_labels: set[str] = set()
     silk_summary: Row | None = None
     if switches["auto_silk"]:
-        silk_out = organize_silkscreen(
+        # 局部布局只整理目标器件。其余位号仍参与避让，不回写锁定器件。
+        fixed_labels = {
+            ref
+            for ref, comp in comps_before.items()
+            if comp.get("locked") or (ref not in target_meta and not switches["all_labels"])
+        }
+        silk_out = prepared_silk or organize_silkscreen(
             planned_board,
             planned_poses,
             min_silk_gap_mil=float(data.get("min_silk_gap_mil", 14.0)),
             board_margin_mil=margin,
             allow_font_shrink=switches["allow_silk_font_shrink"],
+            fixed_labels=fixed_labels,
         )
-        silk_moves = list(silk_out.get("silk_moves") or [])
+        silk_moves = [
+            move
+            for move in silk_out.get("silk_moves") or []
+            if move["designator"] not in fixed_labels
+        ]
         silk_poses_map = silk_out.get("silk_poses") or {}
         from eda_agent.pcb_organizer.generic_board import norm_angle, rot_pt
 
         for comp in planned_board.get("components", []):
+            if str(comp["des"]) in fixed_labels:
+                continue
             sp = silk_poses_map.get(str(comp["des"]))
             if sp and isinstance(comp.get("silkscreen"), dict):
                 if any(
@@ -708,6 +777,8 @@ def execute_pcb_placement_and_reopen(
                     ),
                 )
         silk_summary = dict(
+            scope="board" if switches["all_labels"] else "targets",
+            fixed_count=len(fixed_labels),
             before_audit=silk_out.get("before_audit"),
             after_audit=silk_out.get("after_audit"),
             move_count=len(silk_moves),
@@ -725,17 +796,13 @@ def execute_pcb_placement_and_reopen(
     put(run / "before-audit.json", before_audit)
     moved_refs = set(target_meta)
 
-    def acceptance(candidate: Row, *, planned: Row | None = None) -> Row:
-        return evaluate_layout_acceptance(
-            before_audit,
-            candidate,
-            moved_refs=moved_refs,
-            changed_labels=changed_labels,
-            planned_audit=planned,
-            allow_hard_warnings=switches["allow_hard_warnings"],
-        )
-
-    planned_acceptance = acceptance(planned_audit)
+    planned_acceptance = evaluate_layout_acceptance(
+        before_audit,
+        planned_audit,
+        moved_refs=moved_refs,
+        changed_labels=changed_labels,
+        allow_hard_warnings=switches["allow_hard_warnings"],
+    )
 
     planned_electrical = audit_electrical_layout(planned_board, planned_poses)
     put(run / "planned-electrical-audit.json", planned_electrical)
@@ -796,6 +863,20 @@ def execute_pcb_placement_and_reopen(
         executed=False,
     )
 
+    out["placement"] = dict(poses=target_meta)
+    if fit_report:
+        out["placement"]["fit"] = fit_report
+    if data.get("place_run"):
+        from .local_design import record
+
+        out["placement"]["based_on"] = data["place_run"]
+        saved = get(record(home, str(data["place_run"])) / "layout-input.json")
+        if (
+            not fit_report
+            and saved.get("fit")
+            and saved["poses"] == {k: list(v) for k, v in target_meta.items()}
+        ):
+            out["placement"]["fit"] = saved["fit"]
     if history_proofs:
         out["history_reuse"] = dict(
             applied=False,
@@ -837,8 +918,15 @@ def execute_pcb_placement_and_reopen(
             plan["mechanical_3d"] = mechanical_evidence(candidate)
         except (ValueError, KeyError, OSError, RuntimeError) as exc:
             plan["unverified"] = [f"候选插拔通道估算失败：{exc}"]
-    plan.update(top_conflicts=top_conflicts(plan), unverified=unverified_checks(plan))
+    plan.update(
+        top_conflicts=top_conflicts(plan),
+        unverified=unverified_checks(plan),
+        fixed_text_delta=fixed_text_risk_delta(before_audit, planned_audit),
+    )
     if not switches["execute"]:
+        from .place_context import keep_preview
+
+        keep_preview(run, data, before_disk, out, target_meta)
         return out
     if not out["can_commit"]:
         out.update(
@@ -854,19 +942,91 @@ def execute_pcb_placement_and_reopen(
         _PCB_PLACE_JS_TEMPLATE.replace("__ARGS_JSON__", json.dumps(js_args, ensure_ascii=False)),
         encoding="utf-8",
     )
+    # 将实际下发的范围与验收条件绑定，保存后超时可只读重走同一验收，不重发脚本。
+    from hashlib import sha256
+
+    from .stage1_ledger import digest
+
+    check_plan: Row = dict(
+        data=data,
+        target_meta=target_meta,
+        changed_labels=sorted(changed_labels),
+        history_proofs=history_proofs,
+        before_audit=before_audit,
+        planned_audit=planned_audit,
+        js_args=js_args,
+        reused_before=reused_before,
+        out=out,
+        before_sha256=sha256(before_archive.read_bytes()).hexdigest(),
+        request_sha256=digest(get(run / "request.json"))
+        if (run / "request.json").is_file()
+        else None,
+    )
+    put(run / "placement-plan.json", check_plan, new=True)
     live_receipt = execute_script_with_backup_and_reopen(
         home,
         run,
         target,
         script_path,
         action_label="pcb_place",
+        placement_sha256=digest(get(run / "placement-plan.json")),
         reusable_before_archive=before_archive,
         reusable_before_disk=before_disk,
         include_reopen_drc=True,
     )
 
+    board_after = layout_geometry(parse_layout_board(Path(live_receipt["reopened_archive"])))
+    result = verify_reopened_placement(
+        run, target, check_plan, live_receipt, board_before=board_before, board_after=board_after
+    )
+    finish_live_write(home, run, result, board=board_after)
+    return result
+
+
+def verify_reopened_placement(
+    run: Path,
+    target: Path,
+    plan: Row,
+    live_receipt: Row,
+    *,
+    board_before: Row | None = None,
+    board_after: Row | None = None,
+) -> Row:
+    """核对已重开文件。写入、对账共用同一套条件，这里不执行保存或解锁。"""
+    import math
+
+    from eda_agent.historical_assets.project_parser import parse_layout_board
+    from eda_agent.pcb_organizer.electrical_layout_audit import audit_electrical_layout
+    from eda_agent.pcb_organizer.generic_board import fixed_text_risk_delta, layout_geometry
+    from eda_agent.pcb_organizer.initial_layout import audit_initial_layout
+    from eda_agent.pcb_organizer.layout_preview import render_layout_preview_svg
+    from eda_agent.pcb_organizer.real_routing_trial import RealBoardTrialRouter
+    from eda_agent.pcb_organizer.reserved_zones import (
+        check_reserved_zones,
+        render_zones_overlay_svg,
+    )
+
+    from .local_audit import return_path_review
+    from .local_design import poses as board_poses
+    from .write_verification import evaluate_drc, evaluate_layout_acceptance
+
+    home = run.parent.parent
+    data = plan["data"]
+    switches = parse_switches(data)
+    target_meta = plan["target_meta"]
+    history_proofs = plan["history_proofs"]
+    reused_before = plan["reused_before"]
+    zones_list = list(data.get("reserved_zones") or [])
+    trial_pairs = list(data.get("trial_route_pairs") or [])
+    min_clr = float(data.get("min_clearance_mil", 15.0))
+    margin = float(data.get("board_margin_mil", 12.0))
+    out = dict(plan["out"])
     reopened_archive = Path(live_receipt["reopened_archive"])
-    board_after = layout_geometry(parse_layout_board(reopened_archive))
+    if board_before is None:
+        board_before = layout_geometry(parse_layout_board(run / "before/board.epro2"))
+    if board_after is None:
+        board_after = layout_geometry(parse_layout_board(reopened_archive))
+    comps_before = {str(c["des"]): c for c in board_before.get("components", [])}
     comps_after = {str(c["des"]): c for c in board_after.get("components", [])}
     actual_svg = run / "actual.svg"
     render_layout_preview_svg(board_after, board_poses(board_after), actual_svg)
@@ -887,6 +1047,11 @@ def execute_pcb_placement_and_reopen(
     pose_errors: list[Row] = []
     non_target_drift: list[Row] = []
     max_xy_err_mil = 0.0
+    for field in ("board_strings", "outline", "standalone_pads"):
+        if board_before.get(field) != board_after.get(field):
+            non_target_drift.append(dict(field=field, reason="非目标板级对象变化"))
+    for extra in sorted(set(comps_after) - set(comps_before)):
+        non_target_drift.append(dict(designator=extra, reason="出现未授权器件"))
     for des, comp_b in comps_before.items():
         comp_a = comps_after.get(des)
         if comp_a is None:
@@ -913,17 +1078,30 @@ def execute_pcb_placement_and_reopen(
                 float(comp_a["x"]) - float(comp_b["x"]), float(comp_a["y"]) - float(comp_b["y"])
             )
             da = abs(((float(comp_a["ang"]) - float(comp_b["ang"]) + 180.0) % 360.0) - 180.0)
-            if err > 0.5 or da > 0.5 or str(comp_a.get("side")) != str(comp_b.get("side")):
+            if err > 1e-6 or da > 1e-6 or str(comp_a.get("side")) != str(comp_b.get("side")):
                 non_target_drift.append(
-                    dict(designator=des, xy_err_mil=round(err, 3), angle_err_deg=round(da, 3))
+                    dict(designator=des, xy_err_mil=round(err, 5), angle_err_deg=round(da, 5))
                 )
+            if not switches["all_labels"] or comp_b.get("locked"):
+                old, new = comp_b.get("silkscreen") or {}, comp_a.get("silkscreen") or {}
+                changed = [
+                    k
+                    for k in ("x", "y", "angle", "layer", "visible", "font_size", "stroke_width")
+                    if old.get(k) != new.get(k)
+                ]
+                if changed:
+                    non_target_drift.append(
+                        dict(designator=des, reason="非目标位号丝印变化", fields=changed)
+                    )
 
-    def _pad_nets_map(board: Row) -> dict[tuple[str, str], str]:
-        return {
-            (str(c["des"]), str(p.get("num"))): str(p.get("net") or "")
-            for c in board.get("components", [])
-            for p in c.get("pads", [])
-        }
+    def _pad_nets_map(board: Row) -> dict[tuple[str, str], list[str]]:
+        # 同号焊盘逐个计入，避免后一个同号焊盘把前面的异网或缺失覆盖。
+        nets: dict[tuple[str, str], list[str]] = {}
+        for component in board.get("components", []):
+            for pad in component.get("pads", []):
+                key = str(component["des"]), str(pad.get("num"))
+                nets.setdefault(key, []).append(str(pad.get("net") or ""))
+        return {k: sorted(v) for k, v in nets.items()}
 
     net_before = _pad_nets_map(board_before)
     net_after = _pad_nets_map(board_after)
@@ -1024,7 +1202,14 @@ def execute_pcb_placement_and_reopen(
 
     from .native_equivalence import after_reopen
 
-    reopened_acceptance = acceptance(reopened_audit, planned=planned_audit)
+    reopened_acceptance = evaluate_layout_acceptance(
+        plan["before_audit"],
+        reopened_audit,
+        moved_refs=set(target_meta),
+        changed_labels=set(plan["changed_labels"]),
+        planned_audit=plan["planned_audit"],
+        allow_hard_warnings=switches["allow_hard_warnings"],
+    )
     native_check = after_reopen(run)
     verified_ok = bool(
         native_check["passed"]
@@ -1057,6 +1242,8 @@ def execute_pcb_placement_and_reopen(
             hard_passed=reopened_audit.get("hard_passed"),
             hard_failure_reasons=reopened_audit.get("hard_failure_reasons", [])[:20],
             oob_count=reopened_audit.get("oob_count"),
+            oob_details=reopened_audit.get("oob_details", []),
+            fixed_text_delta=fixed_text_risk_delta(plan["before_audit"], reopened_audit),
             body_overlap_count=reopened_audit.get("body_overlap_count"),
             pad_overlap_count=reopened_audit.get("pad_overlap_count"),
             pad_body_overlap_count=reopened_audit.get("pad_body_overlap_count"),
@@ -1113,5 +1300,4 @@ def execute_pcb_placement_and_reopen(
         )
         if not out["history_reuse"]["passed"]:
             out["ok"] = False
-    finish_live_write(home, run, out, board=board_after)
     return out

@@ -228,7 +228,7 @@ def build_index(board: Row, context: Row, history: Row, source: Path) -> Row:
             role: sorted(uid_to_des[uid] for uid in ids if uid in uid_to_des)
             for role, ids in module.get("sub_groups", {}).items()
         }
-        tree = (
+        tree: Row = (
             nodes.get(anchor, {})
             if anchor
             else next((node for node in nodes.values() if node.get("module") == mid), {})

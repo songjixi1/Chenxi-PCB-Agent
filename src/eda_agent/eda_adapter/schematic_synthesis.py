@@ -18,6 +18,7 @@ import math
 from pathlib import Path
 from typing import Any
 
+from .device_resolution import RESOLVE_DEVICES_JS
 from .schematic_frames import NATIVE_DRAW_FRAMES_JS
 from .synthesis_frames import NATIVE_SYNTHESIS_SHEET_JS, build_synthesis_frames
 
@@ -170,39 +171,10 @@ for (const spec of args.components) {
         check(!dup?.ok, "位号在主板已存在，拒绝重号：" + spec.designator);
     }
 }
-const sysLib = await eda.lib_LibrariesList.getSystemLibraryUuid();
+__NATIVE_DEVICE_RESOLVER__
+const chosenDevices = await resolveDevices(args.components);
 for (const spec of args.components) {
-    let libUuid = spec.library_uuid || "";
-    let devName = spec.device_name || "";
-    if (!(libUuid && devName)) {
-        if (spec.supplier_part) {
-            let hit = null;
-            try {
-                const byId = await eda.lib_Device.getByLcscIds(spec.supplier_part, sysLib || undefined, false);
-                hit = Array.isArray(byId) ? byId[0] : (byId && byId.uuid ? byId : null);
-            } catch {}
-            if (!hit && sysLib) {
-                const hits = await eda.lib_Device.searchByProperties(
-                    { supplierId: spec.supplier_part }, sysLib, undefined, undefined, 5, 1
-                );
-                hit = Array.isArray(hits) && hits.length >= 1 ? hits[0] : null;
-            }
-            check(hit && hit.name, "系统库未找到立创编号器件：" + spec.supplier_part);
-            libUuid = hit.libraryUuid || sysLib;
-            devName = hit.name;
-        } else if (spec.mpn && sysLib) {
-            const hits = await eda.lib_Device.searchByProperties(
-                { partNumber: spec.mpn }, sysLib, undefined, undefined, 5, 1
-            );
-            const hit = Array.isArray(hits) && hits.length >= 1 ? hits[0] : null;
-            check(hit && hit.name, "系统库未找到型号器件：" + spec.mpn);
-            libUuid = hit.libraryUuid || sysLib;
-            devName = hit.name;
-        } else {
-            throw new Error("器件缺少 device_name/library_uuid、supplier_part 或 mpn：" + spec.designator);
-        }
-    }
-
+    const {libUuid, devName} = chosenDevices.get(spec.designator);
     const props = {};
     if (spec.value) props["Value"] = String(spec.value);
     const addRes = await eda.sch_SourcePrimitiveComponent.add({
@@ -226,7 +198,7 @@ for (const spec of args.components) {
     const pinSummary = Object.entries(spec.pins || {}).map(([pin,net])=>
         contact(geometry,spec.designator,pin,net,targets[0]));
     requests.push(...pinSummary);
-    created.push({designator:spec.designator,primitiveId:pid,libraryUuid:libUuid,deviceName:devName,pins:pinSummary});
+    created.push({designator:spec.designator,primitiveId:pid,libraryUuid:libUuid,deviceName:devName,pins:pinSummary, resolution:chosenDevices.get(spec.designator)});
 }
 
 // 原生导线仅在精确端点建立连接。相交或擦过引脚不能替代端点。
@@ -420,9 +392,13 @@ def render_schematic_synthesis_script(
         drawing = _DRAW_SYNTHESIS_FRAMES_JS.replace(
             "__NATIVE_SYNTHESIS_SHEET__", NATIVE_SYNTHESIS_SHEET_JS
         ).replace("__NATIVE_DRAW_FRAMES__", NATIVE_DRAW_FRAMES_JS)
-    return _SYNTHESIZE_SCH_JS.replace("__DRAW_SYNTHESIS_FRAMES__", drawing).replace(
-        "__ARGS_JSON__",
-        json.dumps(payload, ensure_ascii=False, allow_nan=False, separators=(",", ":")),
+    return (
+        _SYNTHESIZE_SCH_JS.replace("__NATIVE_DEVICE_RESOLVER__", RESOLVE_DEVICES_JS)
+        .replace("__DRAW_SYNTHESIS_FRAMES__", drawing)
+        .replace(
+            "__ARGS_JSON__",
+            json.dumps(payload, ensure_ascii=False, allow_nan=False, separators=(",", ":")),
+        )
     )
 
 

@@ -26,7 +26,7 @@ from eda_agent.eda_adapter.cbb_sch_layout import (
 )
 from eda_agent.eda_adapter.cbb_sch_layout import _label as _label_points
 from eda_agent.eda_adapter.pin_geometry import native_pin
-from eda_agent.eda_adapter.records import Document, read_documents
+from eda_agent.eda_adapter.records import Document
 from eda_agent.eda_adapter.schematic import SchematicSnapshot, Sheet
 from eda_agent.eda_adapter.schematic_frames import is_title_block_instance
 from eda_agent.eda_adapter.schematic_organizer import _load_snapshot
@@ -35,7 +35,7 @@ from eda_agent.workbench.geometry import symbol_lines
 
 from . import standalone
 from .catalog_notes import annotate, read_note
-from .historical_source import _meta, folder_snapshot
+from .historical_source import _meta, folder_snapshot, read_library_documents, reading_library
 from .local_bindings import bound_library
 from .local_library import _source_poses
 from .local_skill import Row, get, put
@@ -511,7 +511,7 @@ def _native(marker: Row, base: Path, *, render: bool = True) -> list[Row]:
     # folder_snapshot 仅保留主板 PCB，定义页必须根据自身 board 找唯一子板。
     pcbs: dict[str, list[Document]] = defaultdict(list)
     for file in sorted(source.parent.rglob("*.epcb2")):
-        for doc in read_documents(file.read_bytes(), exported=True, split_library=True):
+        for doc in read_library_documents(file.read_bytes()):
             if doc.kind == "PCB":
                 pcbs[str(_meta(doc).get("board"))].append(doc)
     previous = base.parent / "index.json"
@@ -1030,6 +1030,7 @@ def display_group(card: Row) -> str:
     return _key([card["library_id"], card["pad_count"], rows])
 
 
+@reading_library()
 def list_cards(home: Path, *, include_trashed: bool = False, render: bool = True) -> list[Row]:
     """仅读取当前绑定库。单个旧页或坏包不影响其他来源。"""
     try:

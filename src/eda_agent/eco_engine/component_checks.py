@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
-import re
 from collections import Counter
-from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
 from eda_agent.historical_assets.project_parser import parse_layout_board
+from eda_agent.material_values import equivalent_value as equivalent_value
 
 Row = dict[str, Any]
 
@@ -30,29 +29,6 @@ MATERIAL_KEYS = {
     "supplier_part": "Supplier Part",
     "manufacturer": "Manufacturer",
 }
-_SCALE = {"": 0, "R": 0, "k": 3, "K": 3, "M": 6, "G": 9, "m": -3, "u": -6, "n": -9, "p": -12}
-
-
-def _quantity(value: str) -> tuple[str, Decimal] | None:
-    text = value.replace("µ", "u").replace("μ", "u")
-    embedded = re.fullmatch(r"(\d+)([RkKMGmunp])(\d+)(Ω|F|H)?", text)
-    if embedded:
-        whole, prefix, fraction, unit = embedded.groups()
-        number = f"{whole}.{fraction}"
-    else:
-        match = re.fullmatch(r"(\d+(?:\.\d+)?|\.\d+)\s*([RkKMGmunp]?)(Ω|F|H)?", text)
-        if not match:
-            return None
-        number, prefix, unit = match.groups()
-    return unit or "Ω", Decimal(number).scaleb(_SCALE[prefix])
-
-
-def equivalent_value(left: str, right: str) -> bool:
-    left, right = left.strip(), right.strip()
-    if left == right:
-        return True
-    parsed = _quantity(left)
-    return parsed is not None and parsed == _quantity(right)
 
 
 def _snapshot(part: Row) -> Row:

@@ -38,12 +38,16 @@ def signatures(pins: dict[Pin, str]) -> dict[Pin, tuple[str, frozenset[Pin]]]:
     }
 
 
-def verify_native(live: Row) -> Row:
+def verify_native(live: Row, *, planned_changes: frozenset[Pin] = frozenset()) -> Row:
+    """写前可剔除明确要改网的共有端点；重开验收始终比对全部端点。"""
     sch = live.get("schematic_netlist")
     pcb = live.get("pcb_netlist")
     if not sch or not pcb or not sch.get("components") or not pcb.get("components"):
         return dict(checked=False, passed=False, diffs=[], reason="缺少同次实读双端网表")
     a, b = endpoints(sch), endpoints(pcb)
+    sch_count, pcb_count = len(a), len(b)
+    for pin in planned_changes & a.keys() & b.keys():
+        del a[pin], b[pin]
     x, y = signatures(a), signatures(b)
     diffs = []
     affected = 0
@@ -57,9 +61,9 @@ def verify_native(live: Row) -> Row:
         diffs.append(dict(designator=k[0], pin=k[1], schematic=a.get(k), pcb=b.get(k)))
     return dict(
         checked=True,
-        passed=bool(a and b) and affected == 0,
-        schematic_pins=len(a),
-        pcb_pins=len(b),
+        passed=bool(sch_count and pcb_count) and affected == 0,
+        schematic_pins=sch_count,
+        pcb_pins=pcb_count,
         affected_pins=affected,
         diffs=diffs,
     )

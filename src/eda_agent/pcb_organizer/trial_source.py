@@ -150,7 +150,9 @@ def read_trial_board(path: Path) -> Row:
     profile = copper_profile(records_by_layer)
     if issue := stack_issue(profile):
         raise ValueError(issue)
-    result = dict(layout_geometry(board), copper_stack=stack_names(profile), copper_profile=profile)
+    result: Row = dict(
+        layout_geometry(board), copper_stack=stack_names(profile), copper_profile=profile
+    )
     names = dict(zip((r[0] for r in profile), result["copper_stack"], strict=True))
     project(result, records, names, _check_primitive)
     return result

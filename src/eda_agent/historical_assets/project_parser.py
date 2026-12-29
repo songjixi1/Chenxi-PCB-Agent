@@ -23,9 +23,9 @@ from typing import Any
 import contracts as c
 from eda_agent.safe_executor.historical_source import (
     MAX_ARCHIVE_BYTES,
+    BoardRead,
     Document,
     SchematicSnapshot,
-    _archive_host,
     _eprj3_documents,
     _first_editor_version,
     _historical_snapshot,
@@ -1007,9 +1007,16 @@ def read_layout_primitives(
     path: Path,
 ) -> tuple[dict[str, Any], Iterator[tuple[str, dict[str, Any], bool]]]:
     """返回同一快照的布局与原始图元流，第三项标明图元是否属于实际使用的封装。"""
-    snap = folder_snapshot(path) if path.suffix.lower() == ".eprj3" else _archive_host(path)
-    board = historical_board(snap, archive_sha256=snap.archive_sha256, project_name=path.stem)
-    board["outline_verified"] = verified_outline(snap, board)
+    return layout_primitives(BoardRead(path))
+
+
+def layout_primitives(
+    source: BoardRead,
+) -> tuple[dict[str, Any], Iterator[tuple[str, dict[str, Any], bool]]]:
+    snap = source.snapshot
+    board: dict[str, Any] = dict(
+        source.board, outline_verified=verified_outline(snap, source.board)
+    )
     host = next(d for d in snap.documents if d.uuid == board["pcb_doc_uuid"] and d.kind == "PCB")
     footprints = {c["fp_uuid"] for c in board["components"]}
     records = (

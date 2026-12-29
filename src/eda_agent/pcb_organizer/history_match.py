@@ -7,6 +7,7 @@ from collections import Counter, defaultdict
 from typing import Any
 
 import contracts as c
+from eda_agent.material_values import equivalent_value
 from eda_agent.module_engine.net_classifier import net_classes_for_preview
 
 from .generic_board import _orient_bottom, plan_pose, rot_pt
@@ -139,7 +140,7 @@ def _material(source: Row, target: Row) -> bool:
     return (
         bool(mpn or value)
         and (not mpn or mpn == target.get("mpn"))
-        and ((value or "") == (target.get("val") or ""))
+        and equivalent_value(str(value or ""), str(target.get("val") or ""))
     )
 
 

@@ -416,7 +416,12 @@ def resume(con: sqlite3.Connection, project: Row, args: Row, actor: str) -> Row:
     if not first:
         first = con.execute("SELECT min(id) FROM drafts WHERE scope=?", (scope,)).fetchone()[0]
     since = args.get("since") or (reader[0] if reader else first)
-    changes = difference(latest(con, scope, since)[1], draft, project)
+    # 同一事务内已读到该草稿，接续增量为空。与原板的未提交差异仍须单独计算。
+    changes = (
+        []
+        if type(since) is int and since == rev
+        else difference(latest(con, scope, since)[1], draft, project)
+    )
     todo = [n for n in draft["notes"] if n["status"] not in CLOSED_NOTES]
     changed = uncommitted(project, draft)
     measures = metrics(project, draft)

@@ -10,7 +10,11 @@ function moduleText(text) {
 
 function moduleWords(input) {
   return moduleText(input).trim().replace(/[。?!]+$/, "")
-    .replace(/^(?:请)?(?:帮我)?(?:沿用|复用|查找|找出|找一下)(?:上次的|之前的|原来的)?/, "")
+    .replace(/^(?:请)?(?:帮我)?(?:沿用|复用|查找|找出|找一下|用(?=上次|以前|之前|原来))\s*(?:上次的?|以前的?|之前的?|原来的?)?/, "")
+    .replace(/([a-z0-9])(?=[\u4e00-\u9fff])/g, "$1 ")
+    .replace(/([\u4e00-\u9fff])(?=[a-z]+\d)/g, "$1 ")
+    .replace(/([\u4e00-\u9fff]{2}|\s)(?:电路|模块)(?=$|\s)/g, "$1")
+    .replace(/(按键|复位)(?=复位|按键)/g, "$1 ")
     .replace(/([左右][侧前后])(?=电机驱动|驱动|电机)/g, "$1 ")
     .split(/[\s,;\/|+、·]+/).filter(Boolean);
 }
@@ -27,7 +31,7 @@ function moduleMatches(record, terms) {
 }
 
 function moduleAlias(text) {
-  return /桥式驱动|[左右](路|侧|边)驱动|电机驱动/.test(text) ? "电机驱动 motor driver" : "";
+  return /桥式驱动|[左右](路|侧|边|前|后)驱动|电机驱动/.test(text) ? "电机驱动 motor driver" : "";
 }
 
 function moduleScopeText(x) {
@@ -174,7 +178,7 @@ function moduleMaterialDetails(card) {
     return `<li><b>${esc(ref)}</b>　${esc(info)}${part.note ? `<p>${esc(part.note)}</p>` : ""}</li>`;
   });
   return (missing.length
-    ? `<p class="mt-warn">待补料　${esc(missing.join("、"))}。复用时由 AI 核实补料。</p>` : "") +
+    ? `<p class="mt-warn">待补料　${esc(missing.join("、"))}。复用时由 AI 查料、按位号核对并记录选用依据。</p>` : "") +
     (rows.length ? `<div class="mt-proposals"><b>已补选，复用前核对</b>
       <span>以下为建议物料，原件记录保持不变。</span><ul>${rows.join("")}</ul></div>` : "");
 }

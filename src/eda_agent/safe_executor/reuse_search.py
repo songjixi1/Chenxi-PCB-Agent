@@ -31,8 +31,16 @@ def terms(query: str) -> list[str]:
     """按同一来源求交集。保留料号、网名中的下划线和小数点。"""
     text = normalize(query).strip(" 。？！?!")
     text = re.sub(
-        r"^(?:请)?(?:帮我)?(?:沿用|复用|查找|找出|找一下)(?:上次的|之前的|原来的)?", "", text
-    )
+        r"^(?:请)?(?:帮我)?(?:沿用|复用|查找|找出|找一下|用(?=上次|以前|之前|原来))"
+        r"\s*(?:上次的?|以前的?|之前的?|原来的?)?",
+        "",
+        text,
+    ).strip()
+    # 只拆分检索词。不得靠这些词判定电路功能或连接关系。
+    text = re.sub(r"(?<=[a-z0-9])(?=[\u4e00-\u9fff])", " ", text)
+    text = re.sub(r"(?<=[\u4e00-\u9fff])(?=[a-z]+\d)", " ", text)
+    text = re.sub(r"(?:(?<=[\u4e00-\u9fff]{2})|(?<=\s))(?:电路|模块)(?=$|\s)", "", text)
+    text = re.sub(r"(按键|复位)(?=复位|按键)", r"\1 ", text)
     text = re.sub(r"([左右][前后])(?=电机驱动|驱动|电机)", r"\1 ", text)
     text = _DIRECTION.sub(r"\1侧 ", text)
     return list(dict.fromkeys(t for t in _SEPARATOR.split(text) if t))
@@ -62,8 +70,8 @@ def _fields(card: Row, extra: Row) -> dict[str, list[str]]:
         "motor_connectors",
     ):
         aliases.extend(("电机驱动", "motor driver"))
-    if any(re.search(r"[左右]侧驱动|桥式驱动", s) for s in names):
-        aliases.append("电机驱动")
+    if any(re.search(r"[左右][侧前后]驱动|桥式驱动", s) for s in names):
+        aliases.extend(("电机驱动", "motor driver"))
     if any("电机驱动" in s for s in names):
         aliases.append("motor driver")
     if card.get("sheet") == "电机驱动" and card.get("frame_count") == len(card.get("members", [])):
@@ -99,8 +107,10 @@ def _hit(token: str, word: str) -> bool:
     return True
 
 
-def match(card: Row, tokens: list[str], **extra: Any) -> Row | None:
-    """每个词都须在这一张卡命中。仅返回证据字段，不把整张卡塞给模型。"""
+def match(
+    card: Row, tokens: list[str], *, material_reference: bool = False, **extra: Any
+) -> Row | None:
+    """默认全部词须命中同一来源。检索列表可暂收完整物料命中的参考，最后统一择优。"""
     if not tokens:
         return {}
     fields = _fields(card, extra)
@@ -110,17 +120,77 @@ def match(card: Row, tokens: list[str], **extra: Any) -> Row | None:
             if any(_hit(token, w) for w in words):
                 hits[token] = label
                 break
-        else:
-            return None
-    return dict(match_basis=tokens, match_fields=hits)
+    unmatched = [token for token in tokens if token not in hits]
+    if not unmatched:
+        return dict(match_basis=tokens, match_fields=hits)
+    # 只宽容中文描述词。位号、网名、数值、通配、版本等不能静默丢弃。
+    if not material_reference or any(
+        not re.fullmatch(r"[\u4e00-\u9fff]+", word) or re.search("版|代|修订|批次", word)
+        for word in unmatched
+    ):
+        return None
+    # 卡名、补料建议和网名都不构成实物料证据，必须逐字等于型号或供应商编号。
+    actual = {word.strip() for word in _words([card.get("mpns"), card.get("supplier_parts")])}
+    if not any(
+        token in actual
+        and len(token) >= 4
+        and re.search("[a-z]", token)
+        and re.search("[0-9]", token)
+        for token in hits
+    ):
+        return None
+    return dict(
+        match_kind="MATERIAL_REFERENCE",
+        match_basis=list(hits),
+        match_fields=hits,
+        unmatched_terms=unmatched,
+    )
 
 
-def rank(candidate: Row) -> tuple[int, int, int, int, int]:
+def prefer_complete(rows: list[Row]) -> tuple[list[Row], Row]:
+    """有完整命中时不混入参考项，只有参考项时标注仍需核实的词和原有工况冲突。"""
+    complete = [r for r in rows if r.get("match_kind") != "MATERIAL_REFERENCE"]
+    if complete or not rows:
+        return complete, {}
+    for row in rows:
+        if row["suitability"] != "INCOMPATIBLE":
+            row["suitability"] = "REFERENCE_ONLY"
+        note = "请核实未匹配的描述词 " + "、".join(row["unmatched_terms"])
+        row["differences"] = [note, *row.get("differences", [])]
+    info: Row = dict(
+        match_kind="MATERIAL_REFERENCE",
+        reason="没有完整命中。以下仅按完整型号或 C 号提供参考，核实未匹配词和工况后再选择。",
+    )
+    if all(r["unmatched_terms"] == rows[0]["unmatched_terms"] for r in rows):
+        info["unmatched_terms"] = rows[0]["unmatched_terms"]
+    return rows, info
+
+
+_INTERFACE = re.compile(r"插座|插头|接口|排针|排母|接插件|连接器|socket|header|connector", re.I)
+
+
+def rank(candidate: Row) -> tuple[int, ...]:
     """先排除明确冲突，再优先原始证据，完整分区排在同源的拓扑片段之前。"""
-    fields = candidate.get("match_fields", {}).values()
+    from .connector_groups import _connector
+
+    hits = candidate.get("match_fields") or {}
+    fields = hits.values()
+    # 外接模块名也可能出现在插座标题。仅对用途检索的参考项调整排序，保留全部命中。
+    mpns = candidate.get("mpns") or []
+    interface_hint = (
+        candidate.get("suitability") == "REFERENCE_ONLY"
+        and bool(hits)
+        and set(fields) <= {"名称", "用途线索"}
+        and not any(_INTERFACE.search(token) for token in hits)
+        and bool(_INTERFACE.search(str(candidate.get("title") or "")))
+        and bool(mpns)
+        and all(_connector({"mpn": name}) for name in mpns)
+    )
     indirect = sum(1 for f in fields if f in ("补料建议", "用途线索", "来源", "说明"))
     return (
         int(candidate["suitability"] == "INCOMPATIBLE"),
+        len(candidate.get("unmatched_terms", [])),
+        int(interface_hint),
         indirect,
         int(bool(candidate.get("missing_materials"))),
         int(
@@ -170,6 +240,71 @@ def _portion(mod: Row, group: Row, card: Row) -> Row:
     )
 
 
+def _source_endpoints(checked: Row) -> list[Row]:
+    """展示可映射的原图网名及选中范围内引脚。单接点并不说明必须外接。"""
+    evidence = {
+        str(entry.get("board_net") or name).casefold(): (name, entry)
+        for name, entry in checked["result"].get("port_evidence", {}).items()
+    }
+    rows = []
+    for net, port in sorted(checked["ports"].items()):
+        source, proof = evidence.get(net.casefold(), (net, {}))
+        pins = port.get("inside_pins") or []
+        outside = port.get("outside_pins") or []
+        pads = proof.get("standalone_pads") or []
+        verified = bool(
+            port.get("graph_board_verified") and proof.get("graph_board_verified", True)
+        )
+        external = bool(verified and (outside or pads))
+        if len(pins) != 1 and not external:
+            continue
+        row: Row = dict(
+            net=net,
+            pins=pins,
+            outside=outside,
+            graph_board_verified=verified,
+            kind="EXTERNAL" if external else "SINGLE_PIN",
+        )
+        if source.casefold() != net.casefold():
+            row["source_net"] = source
+        if pads:
+            row["standalone_pads"] = pads
+        rows.append(row)
+    return rows
+
+
+def _source_blockers(checked: Row, notes: list[str]) -> list[str]:
+    """只在检索摘要中区分单接点提示。收藏、派生和落图仍核验未经改写的原蓝图。"""
+    from eda_agent.circuit_composer.circuit_synthesis import build_subcircuit_blueprint
+
+    if not notes:
+        return list(checked["blocking_missing"])
+    result = checked["result"]
+    spec = result["synthesize_blueprint"]
+    bp = result["blueprint"]
+    issues = []
+    for evidence in (checked["ports"], result.get("port_evidence") or {}):
+        for net, proof in evidence.items():
+            if proof.get("graph_board_verified") is not True:
+                issues.append(f"网络 {net} 的原理图与 PCB 端点未核实")
+    # 原卡无缺料时，工作台还会附上蓝图的同一条单脚提示。通过只读对照定位它，
+    # 保留另有位号、接线、图板冲突的来源。对照结果不回填到候选或实际派生参数。
+    original = build_subcircuit_blueprint(spec)
+    if bp != original:
+        issues.extend(["预检蓝图与原始器件及接线不一致", *bp["wiring_issues"]])
+    singles = {n for ch in result["channels"] for n in ch["unresolved_nets"]}
+    comparison = build_subcircuit_blueprint(
+        dict(spec, external_ports=[*spec["external_ports"], *singles])
+    )
+    duplicates = set(original["wiring_issues"]) - set(comparison["wiring_issues"])
+    issues.extend(v for v in checked["blocking_missing"] if v not in notes and v not in duplicates)
+    issues.extend(comparison["designator_conflicts"])
+    issues.extend(comparison["net_conflicts"])
+    if len(comparison["wiring_issues"]) > len(comparison["missing_material_bindings"]):
+        issues.extend(comparison["wiring_issues"])
+    return list(dict.fromkeys(issues))
+
+
 def check_sources(home: Path, rows: list[Row], limit: int) -> None:
     """沿用工作台的只读预检，不实例化、不改来源，不将来源就绪当成目标适配。"""
     from eda_agent.workbench.module_extract import preview
@@ -190,21 +325,41 @@ def check_sources(home: Path, rows: list[Row], limit: int) -> None:
             require_active(home, row)
             probe = dict(row, anchor=row.get("anchor") or row["members"][0])
             checked = preview(home, Path(row["source_project"]), probe, row["title"])
+            notes = checked.get("port_notes") or []
+            blockers = _source_blockers(checked, notes)
         except (ValueError, OSError, KeyError, TypeError) as exc:
             row["source_check"] = dict(status="BLOCKED", reason=str(exc)[:220])
             continue
         ports = checked["ports"]
+        endpoints = _source_endpoints(checked)
+        external = {k for k, v in ports.items() if v["kind"] == "EXTERNAL"}
+        external.update(item["net"] for item in endpoints if item["kind"] == "EXTERNAL")
         missing = sorted(
             {item["source_designator"] for item in checked["result"]["missing_material_bindings"]}
         )
-        blockers = checked["blocking_missing"]
-        status = "BLOCKED" if blockers else "NEEDS_MATERIALS" if missing else "SOURCE_READY"
+        status = "CHECK_PORTS" if notes else "SOURCE_READY"
+        if blockers or missing:
+            status = "BLOCKED" if blockers else "NEEDS_MATERIALS"
         row["source_check"] = dict(
             status=status,
             missing_materials=missing,
             blockers=blockers,
-            external_ports=sorted(k for k, v in ports.items() if v["kind"] == "EXTERNAL"),
-            internal_net_count=sum(v["kind"] == "INTERNAL" for v in ports.values()),
+            endpoints=endpoints,
+            external_ports=sorted(external),
+            internal_net_count=sum(
+                v["kind"] == "INTERNAL" and k not in external for k, v in ports.items()
+            ),
             pin_count=sum(len(pins) for pins in checked["card"]["pin_details"].values()),
         )
+        if notes:
+            row["source_check"]["port_notes"] = notes
+        if missing:
+            row["source_check"]["material_inputs"] = [
+                {
+                    k: item[k]
+                    for k in ("source_designator", "value", "package", "source_pins")
+                    if k in item
+                }
+                for item in checked["result"]["missing_material_bindings"]
+            ]
         row["missing_materials"] = missing

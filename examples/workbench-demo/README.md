@@ -2,7 +2,13 @@
 
 **离线样例演示回放，仅操作临时草稿，不连接真实工程**。脚本复制[温湿度板脱敏归档](../desktop-climate/before.epro2)，预置一条 AI 候选。无需模型密钥或嘉立创客户端，批注不会发送给模型。
 
-在源码仓库根目录使用 Python 3.11 或 3.12。首次在虚拟环境中运行 `python -m pip install -e .` 安装依赖，可能需要联网。准备好后只需运行一条命令。
+如果你使用 Windows 试用包，先运行四例。四例运行成功后，在解压目录运行下方命令，使用刚才建立的临时 Python 环境。
+
+~~~powershell
+& .\.trial\Scripts\python.exe -I -X utf8 .\examples\workbench-demo\run.py
+~~~
+
+从源码试用时，在源码仓库根目录使用 Python 3.11 或 3.12。首次在虚拟环境中运行 `python -m pip install -e .` 安装依赖，可能需要联网。准备好后只需运行一条命令。
 
 ```powershell
 python examples/workbench-demo/run.py

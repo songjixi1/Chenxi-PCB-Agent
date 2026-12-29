@@ -554,13 +554,9 @@ def _inspect_explicit_source(source: Path, query: str, conditions: Row | None) -
     if resolved.suffix.lower() == ".epro2":
         try:
             board = parse_layout_board(resolved)
-            ctx = build_dynamic_context(
-                resolved,
-                board=board,
-                functional_tree=True,
-                include_rules=False,
-                manual_index=ManualIndex(version="eda-agent/manuals/v1", records=[]),
-            )
+            from .local_audit import context
+
+            ctx = context(resolved, board=board)
         except Exception as exc:
             return dict(
                 status="SOURCE_UNAVAILABLE",
@@ -592,7 +588,7 @@ def _inspect_explicit_source(source: Path, query: str, conditions: Row | None) -
             )
             if missing:
                 candidate["missing_materials"] = missing
-            evidence = reuse_search.match(candidate, tokens)
+            evidence = reuse_search.match(candidate, tokens, material_reference=True)
             if evidence is None:
                 continue
             candidate.update(evidence)
@@ -624,6 +620,9 @@ def _inspect_explicit_source(source: Path, query: str, conditions: Row | None) -
                 reason=f"指定的历史工程无法读取：{exc}",
             )
         profile = doc.get("profile", {})
+        devices = {
+            d.uuid: _meta(d).get("attributes") or {} for d in snap.documents if d.kind == "DEVICE"
+        }
         pages = {
             p.page: profile.get("boards", {}).get(p.board, {}).get("title")
             for p in snap.owners
@@ -645,6 +644,12 @@ def _inspect_explicit_source(source: Path, query: str, conditions: Row | None) -
             ]
             if not parts and not sheet.groups:
                 continue
+            # 与绑定库、派生使用相同的优先级。只从实例明确引用的 Device 补齐缺失属性。
+            for part in parts:
+                attrs = part["attrs"]
+                device = devices.get(str(attrs.get("Device")), {})
+                for key in ("Manufacturer Part", "Supplier Part"):
+                    attrs[key] = str(attrs.get(key) or device.get(key) or "").strip()
             title = str(_meta(sheet.document).get("title") or "")
             board_name = str(pages.get(sheet.document.uuid) or "")
             page = sheet.document.uuid
@@ -674,11 +679,18 @@ def _inspect_explicit_source(source: Path, query: str, conditions: Row | None) -
                         for p in scope["parts"]
                         if p["attrs"].get("Supplier Part")
                     },
+                    missing_materials=sorted(
+                        p["des"]
+                        for p in scope["parts"]
+                        if not p["attrs"]["Supplier Part"] and not p["attrs"]["Manufacturer Part"]
+                    ),
                     mpns=mpns,
                     nets=[] if group else sorted({str(g.net) for g in sheet.groups if g.net}),
                     subcircuits=scope["subcircuits"],
                 )
-                match = reuse_search.match(candidate, tokens, titles=[board_name])
+                match = reuse_search.match(
+                    candidate, tokens, material_reference=True, titles=[board_name]
+                )
                 if match is None:
                     continue
                 grade, reasons, gaps = _evaluate_conditions(
@@ -705,6 +717,7 @@ def _inspect_explicit_source(source: Path, query: str, conditions: Row | None) -
             reason="指定历史工程须为本地 .eprj3 或 .epro2 文件",
         )
 
+    candidates, match_info = reuse_search.prefer_complete(candidates)
     if not candidates:
         return dict(
             status="NO_MATCH",
@@ -717,8 +730,12 @@ def _inspect_explicit_source(source: Path, query: str, conditions: Row | None) -
         )
     if tokens:
         candidates.sort(key=reuse_search.rank)
+    status = "FOUND"
+    if match_info:
+        status = candidates[0]["suitability"]
     return dict(
-        status="FOUND",
+        **match_info,
+        status=status,
         source_priority="EXPLICIT_SOURCE",
         source=str(resolved),
         query=query,
@@ -741,6 +758,14 @@ def _native_candidate(
             if (p.get("attrs") or {}).get("Manufacturer Part")
         }
     )
+    supplier_parts = dict(current.get("supplier_parts", {}))
+    supplier_parts.update(
+        {
+            p["des"]: p["attrs"]["Supplier Part"]
+            for p in mod["parts"]
+            if (p.get("attrs") or {}).get("Supplier Part")
+        }
+    )
     exp: Row = mod["experience"] if isinstance(mod.get("experience"), dict) else {}
     usage_text = str(mod.get("usage") or "")
     recorded_conds = (
@@ -754,11 +779,13 @@ def _native_candidate(
         "title": current.get("title") or mod["title"],
         "members": refs,
         "mpns": mpns,
+        "supplier_parts": supplier_parts,
         "nets": [n.get("net") for n in mod.get("nets", [])],
     }
     evidence = reuse_search.match(
         view,
         tokens,
+        material_reference=True,
         titles=[mod.get("board"), mod["title"], mod.get("groups")],
         notes=[usage_text, exp.get("inference"), exp.get("observations"), recorded_conds],
     )
@@ -789,6 +816,7 @@ def _native_candidate(
         ports=current.get("ports", []),
         anchor=current.get("anchor"),
         mpns=mpns,
+        supplier_parts=supplier_parts,
         subcircuits=mod.get("subcircuits", []),
         suitability=suitability,
         **(evidence or {"match_basis": ["绑定库图页"]}),
@@ -854,36 +882,27 @@ def query_modules(home: Path, data: Row) -> Row:
 
     from .catalog_notes import visible_index
     from .module_catalog import display_group, list_cards
+    from .reuse_flow import card_candidate
 
-    catalog = []
-    filtered_pages: set[str] = set()
-    if (
-        query
-        or conditions
-        or (assets_dir / "card_notes").is_dir()
-        or (assets_dir / "cards").is_dir()
-    ):
-        catalog = list_cards(home, include_trashed=True, render=False)
-        index, filtered_pages, excluded = visible_index(index, catalog)
-        catalog = [c for c in catalog if not c.get("trashed")]
-        standalone_cards = [
-            c for c in standalone_cards if (c["module_id"], c["revision"]) not in excluded
-        ]
-
+    catalog = list_cards(home, include_trashed=True, render=False)
+    index, filtered_pages, excluded = visible_index(index, catalog)
+    catalog = [c for c in catalog if not c.get("trashed")]
+    standalone_cards = [
+        c for c in standalone_cards if (c["module_id"], c["revision"]) not in excluded
+    ]
     if not query and not conditions:
+        # 空查询沿用旧索引，同时提供和工作台一致的可引用来源，避免再按标题查一遍。
         personal = [
             c for c in catalog if c["source_type"] in ("EXPLICIT_ARCHIVE", "EXPLICIT_PROJECT")
         ]
-        status = "OK" if index["modules"] or standalone_cards or catalog else "EMPTY_LIBRARY"
         return dict(
-            status=status,
+            status="OK" if index["modules"] or standalone_cards or catalog else "EMPTY_LIBRARY",
             source_priority="BOUND_LIBRARY",
             personal_count=len(personal),
             standalone_count=len(standalone_cards),
+            candidates=[dict(card_candidate(c), display_group=display_group(c)) for c in catalog],
             **index,
         )
-
-    from .reuse_flow import card_candidate
 
     tokens = reuse_search.terms(query)
     stored = []
@@ -898,10 +917,12 @@ def query_modules(home: Path, data: Row) -> Row:
             entry["source_type"] == "NATIVE_LIBRARY_PAGE" and entry["page"] in filtered_pages
         ):
             continue
-        evidence = reuse_search.match(entry, tokens)
+        evidence = reuse_search.match(entry, tokens, material_reference=True)
         if evidence is None:
             continue
         card_row = card_candidate(entry)
+        if entry.get("supplier_parts"):
+            card_row["supplier_parts"] = entry["supplier_parts"]
         card_row.update(evidence)
         card_row.setdefault("match_basis", ["已保存的卡片"])
         card_row["differences"] = ["已整理的历史卡片，需核实本次工况和端口，不能视为已验证产品"]
@@ -940,7 +961,10 @@ def query_modules(home: Path, data: Row) -> Row:
             "module_id": card["module_id"],
         }
         evidence = reuse_search.match(
-            view, tokens, notes=[card.get("summary"), card.get("applicable_conditions")]
+            view,
+            tokens,
+            material_reference=True,
+            notes=[card.get("summary"), card.get("applicable_conditions")],
         )
         if evidence is None:
             continue
@@ -962,6 +986,7 @@ def query_modules(home: Path, data: Row) -> Row:
                 revision=card["revision"],
                 name=card["name"],
                 mpns=mpns,
+                supplier_parts=view.get("supplier_parts", {}),
                 ports=ports,
                 suitability=suitability,
                 **(evidence or {"match_basis": ["独立母版"]}),
@@ -994,6 +1019,7 @@ def query_modules(home: Path, data: Row) -> Row:
             if candidate:
                 candidates.append(candidate)
 
+    candidates, match_info = reuse_search.prefer_complete(candidates)
     if not candidates:
         return dict(
             status="NO_MATCH",
@@ -1030,6 +1056,7 @@ def query_modules(home: Path, data: Row) -> Row:
         )
     )
     return dict(
+        **match_info,
         status=top_status,
         source_priority="BOUND_LIBRARY",
         library_id=marker["library_id"],

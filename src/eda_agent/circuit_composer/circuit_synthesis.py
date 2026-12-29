@@ -601,6 +601,7 @@ def build_subcircuit_blueprint(
     net_endpoints: dict[str, list[str]] = {}
     reuse_owners: dict[str, set[str]] = {}
     isolated: set[str] = set()
+    reused_ports: set[str] = set()
 
     for idx, part in enumerate(raw_parts):
         if not isinstance(part, dict):
@@ -621,6 +622,8 @@ def build_subcircuit_blueprint(
         clean_pins: dict[str, str] = {}
         reuse_run = part.get("reuse_run")
         shared_ports = {n.casefold() for n in part.get("shared_ports", [])}
+        if reuse_run:
+            reused_ports.update(shared_ports)
         for pnum, pnet in pins.items():
             net_str = str(pnet or "").strip()
             pnum_str = str(pnum).strip()
@@ -717,8 +720,15 @@ def build_subcircuit_blueprint(
         for w in spec.get("preserved_wires") or []
         if isinstance(w, dict)
     }
+    # 手改派生蓝图时可能只更改了脚网，原具名引线仍在旧端口。真机报错时器件已写入。
+    bound_keys = host_keys | {n.casefold() for n in net_endpoints}
     for net in sorted(net_endpoints.keys() | (wire_names - {""})):
         key = net.casefold()
+        if key in reused_ports and key not in bound_keys:
+            net_conflicts.append(
+                f"复用端口 {net} 的历史导线已无对应引脚。请在 reuse 的 port_map 中改名，"
+                "或同步更正引脚和导线的网名。"
+            )
         if key not in host_keys:
             continue
         if key in private_nets:

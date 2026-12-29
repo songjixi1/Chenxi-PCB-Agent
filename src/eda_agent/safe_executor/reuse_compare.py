@@ -180,10 +180,13 @@ def _pad_review(old: Row, new: Row) -> Row:
 def footprint_review(source: Row, targets: dict[str, Row], mapping: Row) -> Row:
     """逐脚核对封装局部几何，位号、网名及整组平移旋转不参与比较。"""
     origins = _parts(source)
-    parts = {
-        new: dict(source=old, **_pad_review(origins.get(old, {}), targets.get(new, {})))
-        for old, new in mapping.items()
-    }
+    parts = {}
+    for old, new in mapping.items():
+        origin, actual = origins.get(old, {}), targets.get(new, {})
+        # 顶视图下跨面实例的局部焊盘已镜像。仅在比对副本中还原同面，实际板面由位姿核验。
+        if origin.get("layer") in (1, 2) and actual.get("layer") == 3 - origin["layer"]:
+            actual = geo.apply_component_pose(actual, 0.0, 0.0, 0.0, origin["layer"])
+        parts[new] = dict(source=old, **_pad_review(origin, actual))
     blockers = [
         f"{ref} {row['summary']}"
         for ref, row in parts.items()

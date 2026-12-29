@@ -405,7 +405,7 @@ class ChannelGuide:
                 if role.startswith("return-")
             )
             counts = (*tree_limits, unknown, probes, returns)
-            cost = (
+            cost: float = (
                 12 * probes
                 + 10 * sum(rail_risks)
                 + 5 * sum(risks.values())

@@ -1,11 +1,44 @@
-# 嘉立创 EDA 本机硬件助手参数
+# 按任务查工具与参数
+
+## 优先使用嘉立创原生能力
+
+已有同版资料可以直接复用。接口不确定时查本机帮助。只读查询不用记忆修改目标或打开历史库。直接使用原生功能和自写脚本也遵守[写入与恢复边界](safety_and_interop.md)。
+
+| 任务 | 可直接调用的能力 | 需要额外校验时 |
+|---|---|---|
+| 查环境、模式、会话 | `lceda-pro doctor`、`mode query`、`session list` | 星罗引本机绑定异常才查本机 `doctor` |
+| 查某个器件或网络 | 原生库检索、器件详情、图板网表 | 多页、同名对象及同脚多盘用 `review` 核对，建立修改目标索引再用 `inspect` |
+| 少量改图或调整位置 | 核实本版 `SCH_SourcePrimitiveComponent.update` 或 `PCB_PrimitiveComponent.modify` 的对象、单位与参数 | [批量整理](layout_workflow.md)选 `schematic` 或 `place`，受影响网络和非目标对象逐一复核 |
+| 查层序、导出制造包 | 核实 `PCB_Layer.getStackup`、`PCB_ManufactureData.getGerberFile` 的可用性和返回内容 | 可用 `layers` 读层，实际导出后用 [`board-audit`](board_audit.md) 比对同版资料 |
+
+Windows 下可用 Python 采集原生命令输出。下面只查环境，无写入。
+
+```python
+import subprocess
+
+result = subprocess.run(["lceda-pro", "doctor"], capture_output=True)
+print(result.returncode, result.stdout.decode("utf-8", errors="replace"))
+if result.stderr:
+    print(result.stderr.decode("utf-8", errors="replace"))
+```
+
+按 `lceda-pro --help` 与 `doc api` 核实本机版本，脚本优先用 `invoke` 的 `--code-file`，留意 1 MiB 请求上限。不要把命令成功、拿到 UUID 或创建会话当成已写入或已验收。
+
+## 需要星罗引增强时再选入口
+
+- 看现状用 `review`。记忆或切换目标见下文 `inspect`。用同一工程、同一主板、同一文件版本的记录，实际变更后刷新对应数据。
+- [设计与改版](design_workflow.md)按需选 `create` 建空工程、`synthesize` 批量落图、`eco` 受管改版。[历史复用](cbb_and_eco.md)用 `reuse`。仅需找旧件才用 `index`，`init`、`remember`、`append`、`legacy`、`note` 属于历史库与个人记录管理。
+- [设计测量](layout_and_3d.md)按需选 `mechanical` 看装配、`explore` 比布局、[`drive-review`](board_audit.md) 查器件、参数或实铜。[物料与交付](board_audit.md)分别用 `material-audit`、`board-audit`。
+- [工作台](workbench.md)用 `workbench` 查看，`continue` 接续，`collaborate` 处理批注。草稿的 `draft`、`compare`、`undo`、`cancel` 与提交原板的 `apply` 要分清。仅做[离线试布](trial_route.md)时才涉及 `trial-route` 和 `routers`。
+- 保存异常才涉及 `reconcile`，明确授权恢复时再考虑 `restore`。查[原厂资料](manuals.md)可选 `manual` 缓存原页。普通字段读 JSON 即可，精确定位见下文 `show`。
 
 ## 按需查动作
 
-在安装版中使用 `runtime.txt` 指定的 Python。已知动作时直接查单项帮助，只返回该动作的用法和操作边界。要找动作名时再看总览。查询帮助不启动嘉立创，不读取目标工程或库绑定。
+安装版用当前 Skill 的 `runtime.txt` 指定的解释器，避免混用另一安装目录的运行时或说明。在源码工作树中确认当前环境实际导入本树的 `eda_agent` 与 `contracts`，按当前环境运行 `python -m eda_agent.cli.local`。下方安装版示例中 `$skill` 为实际 Skill 目录。先按需查当前动作帮助。旧版缺少某动作时可用原生能力和独立脚本处理可核实部分，单列未覆盖范围。查询帮助不启动嘉立创、不读取目标工程或库绑定。
 
 ```powershell
-& $python -I -m eda_agent.cli.local index --help
+$python = (Get-Content -Raw -LiteralPath (Join-Path $skill 'runtime.txt')).Trim()
+& $python -I -m eda_agent.cli.local review --help
 & $python -I -m eda_agent.cli.local --help
 ```
 
@@ -28,10 +61,12 @@
 ## 环境与初始化
 
 ### doctor
-优先直接运行官方 `lceda-pro doctor` 和 `lceda-pro mode query`。本 Skill 的 `doctor` 仅作兼容入口。
+
+查环境优先用上面的原生命令。仅在本机工具失效时排查星罗引运行时和绑定。
+
 
 ### init
-首次初始化、列库、自动建库、手动选库/换库与保存长期偏好：
+仅在设置[历史库与长期偏好](first_use.md)时按需选一项。查料、读 BOM、查看工程或分析归档无需初始化。
 
 ```powershell
 # 列出可选本地历史库（不建库）
@@ -67,7 +102,7 @@
 - `remember` 从历史 `.epro2` 或重开回执只读提取母版（零铜皮走线），存入当前库隔离目录。
 - `append` 仅在用户明确要求入库时向当前唯一绑定库追加指定模块并复验。
 
-### reuse（T1.4 历史模块多路派生与逐脚接网）
+### reuse 与母版逐脚接网
 ```json
 {
   "archive": "<历史 .epro2 或省略改用 library_root+module_id>",
@@ -84,7 +119,7 @@
 
 ## 自主电路设计、原理图整理与工程改版
 
-### synthesize（T2 缺失电路自主设计与落图接网）
+### synthesize 与批量落图
 - `origin_x` / `origin_y` 使用 10 mil，接受顶层和蓝图内输入。按轴优先使用元件的 `x_10mil` / `y_10mil`，缺省时按蓝图原点、顶层原点、默认 200 的顺序取值。缺省 X 每件递增 160，避免把已有历史坐标再次平移。
 - 每个新增元件须提供 `designator`、实际 `pins` 及至少一种物料依据（`supplier_part`、`mpn` 或成对的 `library_uuid` 和 `device_name`）。`device_uuid` 本身不能用于按名称落图。离线预检不查询在线物料库存。接既有元件空脚时，提供 `host_pin_links` 并实读核对页与脚号。
 - `divider` 独立计算，不替换 `blueprint.components`。实际落图前核对阻值、容差、额定电压、料号与计算结果一致。
@@ -118,7 +153,7 @@
 - 校验通过后生成嘉立创官方编辑器可执行脚本 `synthesize.js`（真实创建符号、属性、导线、网标并同步 PCB）。
 - 保存重开后传 `{"verify_archive": "<重开 .epro2>", "expected_pin_nets": {...}}` 独立核对原理图接网、意外合网与 PCB 同步，明确区分“PCB 仅未布线”与“原理图漏接”。
 
-### schematic（T3 原理图诊断与智能整理）
+### schematic 与批量整理
 以下示例包含内部重排。若只要求统一格式，保留原纸张与布局，按[原理图版式](schematic_style.md)预演并确认器件、导线零移动。
 ```json
 {
@@ -146,16 +181,17 @@
     },
     "stub_len_10mil": 25,
     "place_net_flags": true,
-    "execute": true
+    "execute": false
   }
   ```
-  工具自动记忆全部受影响器件与波及邻件的原有引脚网络（匿名网自动分配唯一 `AUTO_*` 标签），拆除目标区旧乱线与孤立旧 NetFlag，按规划移动/旋转器件并保留 `Unique ID` 与 PCB 绑定，再通过 `SCH_SourcePin.getGeometry` 自动引出正交短线与规范朝向电源/地 NetFlag；独立重开后自动执行全板逐脚等价复验（零重叠、不断网、不串网）。
+  仅在允许重构导线时执行。预演核实目标区、连带受影响的端点和引脚方向。写后独立重开检查身份、连接、重叠和短路，不能依据脚本执行成功宣称等价。
 - **常规整理模式**：按物理连通岛（器件 + 绑定 NetFlag + 多跳导线）同步平移，强制执行 `verify_schematic_netlist_equivalence`，输出同视口前后对比 SVG、局部放大 SVG 与 `organize_schematic.js`。
 - **功能分区与图框保护**：常规整理与 `mode: "rewire"` 均支持传入 `sections`（`[{"id":"ch1","title":"一、左前电机驱动","members":["U1",...]}]`，自动按移动后器件实测引脚包围盒外扩留白）或显式 `frames`（`[{"title":"一、电源","x1":80,"y1":460,"x2":500,"y2":780}]`）。在请求顶层显式传入[原理图版式](schematic_style.md)中的六个框线和标题参数。省略时仍可能使用工具旧配色。`draw_section_frames: false` 可关闭新增分区框。核实内框与标题栏的实际边界，保存重开后同时检查 `title_block_preservation.preserved`、分区样式和文字可读性。
 - 两种模式传入 `"execute": true` 时均受写前整目录只读备份与互斥锁保护；携带同磁盘指纹 `scan` 时自动复用基线归档且跳过冗余 PCB-DRC。
 
 ### reuse（历史库原生图页直接派生多路蓝图 + 相对 PCB 布局）
-- 可把 `index` 输出中单个 `EXPLICIT_ARCHIVE`、`EXPLICIT_PROJECT` 或 `NATIVE_LIBRARY_PAGE` 候选对象传为 `candidate`，搭配 `channels`。沿用其来源、图页和成员，不改绑。归档候选允许用 `members` 缩小范围。已打包母版仍用 `module_id` 与 `instances`。
+- 优先传 `index_run` 和 `candidate_number`，或传已知图页的 `card_id`。缺料时由模型查原生库并按来源位号[选料留痕](cbb_and_eco.md)。派生成功后在 `synthesize`、`place` 引用 `reuse_run`。
+- 兼容传法可把 `index` 输出中单个 `EXPLICIT_ARCHIVE`、`EXPLICIT_PROJECT` 或 `NATIVE_LIBRARY_PAGE` 候选对象传为 `candidate`，搭配 `channels`。沿用其来源、图页和成员，不改绑。归档候选允许用 `members` 缩小范围。已打包母版仍用 `module_id` 与 `instances`。
 - 传入候选时，`port_evidence` 会按图板一致的原始端点标出跨越成员范围的 EXTERNAL 和范围内的 INTERNAL。只有单脚或缺少对应图板证据时列为 UNRESOLVED。结合真实接口核实后，用 `port_map` 显式指定所需的宿主端口。未声明的单脚网会被漏接预检拦截。
 - 也可传 `library_source` 或 `source` 直接选择历史工程。多页时用 `library_page` 精确定位，.epro2 可用限定的成员名单定位唯一页。归档子集只复制接触选中脚且未触碰外部器件的导线组，.eprj3 子集按网络重新引线。多通道需设置不同前缀、位置与端口映射。要取相对布局，传两个 PCB 锚点并检查输出。
 
@@ -164,7 +200,7 @@
 {
   "scan": "<可选宿主 scan，用于位号防重与电源轨大小写对齐>",
   "library_board": "AT8236 单路有刷电机驱动",
-  "material_bindings": {"C48_1": {"supplier_part": "C14663", "package": "0603", "value": "100nF"}},
+  "material_bindings": {"C48_1": {"supplier_part": "<核实的C号>", "mpn": "<完整型号>", "package": "0603", "value": "100nF", "note": "<原缺项、适用性依据和未验项>"}},
   "channels": [
     {
       "prefix": "M5",
@@ -177,22 +213,24 @@
 ```
 返回 `synthesize_blueprint`（可直接传给 `synthesize` 的 `blueprint` 字段配合 `execute: true` 实机落图并同步 PCB）与 `pcb_target_poses`（仅含相对布局位姿，零历史铜皮走线）。
 
-### eco（T6 自然语言工程改版与三方端点核对）
+### eco 与三方端点核对
+
+下例只预演删组。用实际工程、授权范围和逐件清单替换示意值，引用 `archive` 或同版 `scan` 之一。受保护的共享件不能混入移除组。
 ```json
 {
-  "source": "<可选，配合 execute: true 时指定目标 .eprj3>",
-  "archive": "<改前 .epro2 或传 scan>",
-  "base_draft": "<可选，继承已接受的预留区>",
-  "page_name": "<可选，新增电路落图页名>",
-  "sync_pcb": true,
-  "execute": false,
-  "intent": "四驱改两驱，保留前两路和传感器留空区，增加蓝牙模块",
+  "archive": "改前.epro2",
+  "intent": "移除后两路，保留前两路与共享主控",
   "remove_components": ["U_DRV3", "U_DRV4"],
   "keep_components": ["U_MCU", "U_DRV1", "U_DRV2"],
-  "value_edits": [{"designator": "R902", "after": "10kΩ 1%"}],
-  "add_subcircuit": {"name": "蓝牙模块", "power_rail": "3V3", "requires_antenna_keepout": true, "components": [...], "host_pin_links": [...]}
+  "sync_pcb": true,
+  "execute": false
 }
 ```
+
+改值要写明 `value_edits` 的位号、改前值和目标值。换料与实例改值见[选料与换料](design_workflow.md)。
+增加子电路时需按实际用途提供 `add_subcircuit` 的器件、供电、主控连接和净空条件，核准 `page_name` 及已接受的 `base_draft`。
+
+核对输出时注意以下区别。
 - 自动保护共享器件与共享电源，追踪释放的主控引脚并允许新模块复用，输出影响清单与基于官方 `SCH_Source*` 的原生执行脚本 `eco_apply.js`（`remove(withWires: true)` + `update` + `add` + `SCH_SourcePin.getGeometry` + `importChanges`）。
 - 传入 `"execute": true` 时自动执行写前备份、实机写入、必要的新会话 PCB 补同步及独立重开三方端点核对（返回 `live_execution` 与 `reopened_verification`）；也可改后手动传 `{"plan_run": "<上步 run>", "verify_after_archive": "<重开 .epro2>"}` 做三方端点核对，忽略显示顺序变化、匿名网号重排、4.1.128 大小写归并及新件回收 `gge<N>` 编号，精准拦截非目标引脚意外改网或合网。
 
@@ -204,19 +242,29 @@
 
 ## PCB 布局、可布线性选稿与动态预留区
 
-### explore（T4 可布线性驱动选稿 + T5 动态预留区避让）
+### explore 与预留区、候选比较
 - 支持 `targets` / `module` / `region` / `translate` / `rotate` / `align` / `array` / `pairs` / `measure_only` / `routing_group`。
 - **T4 可布线性选稿**：在 `search` 中传 `sort: "routing"`（或 `routing_select: true`）、可选 `rotations: [0, 90, 180, 270]`、`priority_pairs` 与 `secondary_pairs`。先按硬约束（碰撞、越界、固定件、预留区）淘汰违规稿，再按完全相同的端点、线宽、间距、层和预算运行成组试探，输出改善项、移除的阻挡物、次要/旁路连接退化代价及标注“试算，未布线”的 `routing-*.svg`。
 - **T5 动态预留区避让**：传 `reserved_zones: [{"id": "sensor", "name": "传感器区", "corner": "bottom_right", "width_mm": 15, "height_mm": 15, "side": "Top", "purpose": "component_clearance"}]` 及 `relocate_for_zones: true`（可选 `apply_to_draft: true`）。按实际旋转轮廓检查；与固定接口冲突时严禁暗移，返回 `FIXED_CONFLICT_NEEDS_DECISION` 与调整选项；仅移动受影响可移动件，生成 `zones-overlay.svg`，不擅自写入永久禁铜。
 
-### draft / compare / undo / cancel / apply / review / mechanical / layers / restore / reconcile
+### 草稿与提交边界
 - `draft` 支持 `reserved_zones` 并在 `base` 续改与后续改版中自动继承，输出 `reserved-zones.json` 与 `zones-overlay.svg`；`cancel` 丢弃草案且磁盘零写入。
 - `compare` 同口径比对两稿的几何、焊盘、固定端点可布线性探针与切面容量。
-- `apply` / `review` / `mechanical` / `layers` / `restore` / `reconcile` 保留完整备份、重开位姿/网表/DRC/丝印/3D 独立核验及异常只读对账保护。
+- `apply` 提交到授权工程。先核实目标、草稿版本、原板基线和备份，写后逐项确认实际效果。`review` 不切换修改目标。`mechanical` 查看装配证据，`layers` 查看层。异常期间按[只读对账与恢复](safety_and_interop.md)处理。
 
 ## 节省上下文与保留证据
 
-用 --brief --output-file 写完整回执，只向终端返回摘要。show 读取现有回执，不开工程、不产生新操作。候选编号从 1 开始，数组下标从 0 开始。只展开相关字段，遇到省略项应检查被省略的失败、风险和差异。
+支持摘要的动作可用 `--brief --output-file 新回执.json` 保存完整数据。先读范围、状态、版本和未决项。读取普通字段无需运行新动作。例如读取已保存的物料报告。
+
+```python
+import json
+from pathlib import Path
+
+report = json.loads(Path("物料结果.json").read_text(encoding="utf-8-sig"))
+print(report["status"], report["counts"], report["issues"][:3])
+```
+
+需要精确查位号、网络或嵌套字段时，可用 `show` 读取支持的已有回执。它不打开工程，不执行修改。候选编号从 1 开始，数组下标从 0 开始。遇到截断时查原始失败、风险和差异。
 
 ~~~powershell
 & $python -I -m eda_agent.cli.local index --json '{"query":"电机"}' --brief --output-file "$out/index.json"

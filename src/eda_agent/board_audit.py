@@ -6,9 +6,12 @@ import hashlib
 import json
 from collections import Counter
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from eda_agent import __version__
+
+if TYPE_CHECKING:
+    from .safe_executor.historical_source import BoardRead
 
 Row = dict[str, Any]
 SCHEMA = "xingluoyin.board-audit/1"
@@ -97,6 +100,56 @@ def _file(base: Path, name: Any) -> Path:
     return path
 
 
+def _materials(source: Path | BoardRead, config: Row, identity: Row, base: Path) -> Row:
+    from eda_agent.material_audit import _audit_materials, compact
+
+    from .safe_executor.historical_source import BoardRead
+
+    read = BoardRead(source) if isinstance(source, Path) else source
+    result = _audit_materials(read, config, base)
+    key = result["identity"]
+    if (
+        key["archive_sha256"] != identity["archive_sha256"]
+        or key["pcb_doc_uuid"] != identity["pcb_doc_uuid"]
+        or key["board_uuid"] != identity["board_id"]
+    ):
+        raise ValueError("物料与制造核查的工程快照或主板不一致")
+    summary = compact(result)
+    summary["sources"] = result["sources"]
+    if "expected" in config:
+        expected = {k: config[k] for k in ("expected", "expected_scope") if k in config}
+        raw = json.dumps(expected, sort_keys=True, separators=(",", ":")).encode()
+        summary["expected_sha256"] = hashlib.sha256(raw).hexdigest()
+    return summary
+
+
+def _delivery(report: Row, required: Any) -> None:
+    if (
+        not isinstance(required, list)
+        or any(not isinstance(k, str) or not k or k.strip() != k for k in required)
+        or len(set(required)) != len(required)
+    ):
+        raise ValueError("required_evidence 需要不重复的证据类别数组")
+    # 同名附件不能代替实际读取的制造包、物料清单或封装差异表。
+    sources = report.get("materials", {}).get("sources", {})
+    actual = {k: v["sha256"] for k, v in sources.items()}
+    if report["identity"]["gerber_sha256"]:
+        actual["gerber"] = report["identity"]["gerber_sha256"]
+    provided = set(actual)
+    report["quote_status"] = "NOT_PROVIDED"
+    for row in report["evidence"]:
+        kind = row["kind"]
+        if kind not in {"gerber", "bom", "variants"}:
+            provided.add(kind)
+        if (required or "materials" in report) and kind in actual and actual[kind] != row["sha256"]:
+            row["status"] = "STALE"
+            row["changed"].append("input_sha256")
+        if kind == "quote":
+            report["quote_status"] = row["status"]
+    report["required_evidence"] = required
+    report["missing_evidence"] = sorted(set(required) - provided)
+
+
 def _delta(old: Row, new: Row) -> Row:
     if old.get("schema") != SCHEMA or not isinstance(old.get("identity"), dict):
         raise ValueError("previous 须是完整的 board-audit 报告")
@@ -107,6 +160,21 @@ def _delta(old: Row, new: Row) -> Row:
 
     before, after = stamps(old), stamps(new)
     changed = [k for k in sorted(set(before) | set(after)) if before.get(k) != after.get(k)]
+
+    def materials(r: Row) -> Row:
+        if "materials" not in r:
+            return {}
+        info = r["materials"]
+        if not isinstance(info, dict) or not isinstance(info.get("sources"), dict):
+            raise ValueError("previous 的物料核查摘要无效")
+        return dict(
+            {k: v["sha256"] for k, v in info["sources"].items()},
+            expected=info.get("expected_sha256"),
+            schema=info["schema"],
+        )
+
+    a, b = materials(old), materials(new)
+    changed_materials = [k for k in sorted(a.keys() | b.keys()) if a.get(k) != b.get(k)]
     counts = {
         k: [old.get("counts", {}).get(k), v]
         for k, v in new["counts"].items()
@@ -115,29 +183,43 @@ def _delta(old: Row, new: Row) -> Row:
     return dict(
         identity=identity,
         changed_evidence=changed,
+        changed_materials=changed_materials,
         counts=counts,
-        outdated=bool(identity or changed or counts),
+        outdated=bool(identity or changed or changed_materials or counts),
     )
 
 
 def audit(source: Path, config: Row, base: Path) -> Row:
     """从同一快照读图，输出与工作台一致的层序、拓扑、风险和制造层对照。"""
     from eda_agent.eda_adapter.schematic_organizer import _load_snapshot
-    from eda_agent.historical_assets.project_parser import read_layout_primitives
+    from eda_agent.historical_assets.project_parser import layout_primitives
     from eda_agent.pcb_organizer.archive_copper import copper_shapes
     from eda_agent.pcb_organizer.copper_audit import inspect_copper
     from eda_agent.pcb_organizer.trial_source import copper_profile
+    from eda_agent.safe_executor.historical_source import BoardRead
     from eda_agent.safe_executor.route_equivalence import compare_routes
     from eda_agent.workbench.geometry import read_views
     from eda_agent.workbench.route_rules import plan_rules
 
-    if not isinstance(config, dict) or set(config) - {"evidence", "expected", "previous", "gerber"}:
-        raise ValueError("只允许 gerber、expected、evidence、previous")
+    allowed = {
+        "evidence",
+        "expected",
+        "previous",
+        "gerber",
+        "materials",
+        "required_evidence",
+        "drive",
+    }
+    if not isinstance(config, dict) or set(config) - allowed:
+        raise ValueError(
+            "只允许 gerber、expected、evidence、previous、materials、required_evidence、drive"
+        )
     if source.suffix.lower() not in (".epro2", ".eprj3"):
         raise ValueError("请指定 .epro2 或 .eprj3 工程")
     paths = {k: _file(base, config[k]) for k in ("expected", "gerber", "previous") if k in config}
     hashes = {k: _sha(v) for k, v in paths.items()}
-    b, stream = read_layout_primitives(source)
+    source_read = BoardRead(source)
+    b, stream = layout_primitives(source_read)
     rows = [(k, v) for k, v, footprint in stream if not footprint]
     g = read_views(source)
     view = g["views"][0]
@@ -191,8 +273,23 @@ def audit(source: Path, config: Row, base: Path) -> Row:
         scope="几何筛查和文件一致性。外部证据需采集时记录输入和摘要，摘要吻合不证明来源或仿真正确。"
         "不合并前次结论，不代替原生 DRC、可制造性、热与 EMC 实测。",
     )
+    if "materials" in config:
+        report["materials"] = _materials(source_read, config["materials"], identity, base)
+    if "drive" in config:
+        from .drive_review import _review as review_drive
+
+        report["drive"] = review_drive(source_read, config["drive"], base)
+        if report["drive"]["identity"]["archive_sha256"] != identity["archive_sha256"]:
+            raise ValueError("驱动板与制造核查的工程归档不一致")
+    _delivery(report, config.get("required_evidence", []))
     review = bool(
-        report["archive_issues"] or conflicts or plan["bridge_warnings"] or counts["orphan_poured"]
+        report["archive_issues"]
+        or conflicts
+        or plan["bridge_warnings"]
+        or counts["orphan_poured"]
+        or report["missing_evidence"]
+        or report.get("drive", {}).get("ok", True) is not True
+        or report.get("materials", {}).get("status", "CHECKED") != "CHECKED"
     )
     stale = False
     if "expected" in paths:
@@ -202,7 +299,7 @@ def audit(source: Path, config: Row, base: Path) -> Row:
         report["routes"] = compare_routes(paths["expected"], source)
         review |= not report["routes"]["passed"]
     if "gerber" in paths:
-        snap = _load_snapshot(source)
+        snap = source_read.snapshot
         if snap.archive_sha256 != g["baseline"]:
             raise ValueError("取出图几何时归档已变化")
         host = next(d for d in snap.documents if d.uuid == g["pcb_id"])
@@ -221,6 +318,9 @@ def audit(source: Path, config: Row, base: Path) -> Row:
     for item, record in zip(config.get("evidence", []), report["evidence"], strict=True):
         if _sha(_file(base, item["path"])) != record["sha256"]:
             raise ValueError("核查期间证据已变化，请按新版本重新采集")
+    for kind, info in report.get("materials", {}).get("sources", {}).items():
+        if _sha(_file(base, config["materials"][kind])) != info["sha256"]:
+            raise ValueError("核查期间物料输入发生变化，本次结果已作废")
     if (
         any(_sha(v) != hashes[k] for k, v in paths.items())
         or _load_snapshot(source).archive_sha256 != identity["archive_sha256"]
@@ -239,6 +339,8 @@ def audit(source: Path, config: Row, base: Path) -> Row:
 
 
 def compact(r: Row) -> Row:
+    from .drive_review import compact as drive_compact
+
     copper = r.get("copper", {})
     issues = copper.get("issues", [])
     return dict(
@@ -257,6 +359,11 @@ def compact(r: Row) -> Row:
         risk_summary=r["risk_summary"],
         archive_issues=r["archive_issues"][:2],
         evidence={e["kind"]: e["status"] for e in r["evidence"]},
+        materials=r.get("materials"),
+        **({"drive": drive_compact(r["drive"])} if "drive" in r else {}),
+        required_evidence=r.get("required_evidence", []),
+        missing_evidence=r.get("missing_evidence", []),
+        quote_status=r.get("quote_status", "NOT_PROVIDED"),
         drc=next((e["summary"] for e in r["evidence"] if e["kind"] == "drc"), None),
         delta=r.get("delta"),
     )

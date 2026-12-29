@@ -19,6 +19,7 @@ from contracts import (
 from eda_agent.circuit_graph.source_guard import source_conflicts
 from eda_agent.eco_planner.additions import AddComponent
 from eda_agent.graph_diff import diff
+from eda_agent.material_values import value_key
 from eda_agent.module_engine import verify_partition_conservation
 
 from .electrical import evaluate_electrical_margin
@@ -32,21 +33,53 @@ _MODEL_EDIT = re.compile(
 )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, eq=False)
 class _Material:
     value: str | None
     model: str | None
     model_basis: str | None
     footprint_uuid: str | None
+    supplier_part: str | None
+    supplier: str | None
+    manufacturer: str | None
+
+    def _key(self) -> tuple[object, ...]:
+        return (
+            value_key(self.value),
+            self.model,
+            self.model_basis,
+            self.footprint_uuid,
+            self.supplier_part,
+            self.supplier,
+            self.manufacturer,
+        )
+
+    def __hash__(self) -> int:
+        return hash(self._key())
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, _Material) and self._key() == other._key()
 
 
 def _material(component: ComponentEntity) -> _Material:
+    def identity(model: str | None, basis: str | None) -> _Material:
+        attrs = component.attributes
+        return _Material(
+            component.value,
+            model,
+            basis,
+            component.footprint_uuid,
+            attrs.get("Supplier Part", "").strip() or None,
+            attrs.get("Supplier", "").strip() or None,
+            attrs.get("Manufacturer", "").strip() or None,
+        )
+
     for key in ("Manufacturer Part", "historical.mpn", "MPN"):
         model = component.attributes.get(key, "").strip()
         if model:
-            return _Material(component.value, model, key, component.footprint_uuid)
+            return identity(model, key)
     basis = "device_uuid" if component.device_uuid else None
-    return _Material(component.value, component.device_uuid, basis, component.footprint_uuid)
+    return identity(component.device_uuid, basis)
 
 
 def _quantities(before: int, after: int) -> dict[str, int]:

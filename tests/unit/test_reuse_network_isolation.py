@@ -175,3 +175,26 @@ def test_direct_blueprint_and_readback() -> None:
     sch["H1", "2"]["nets"] = ["LOCAL"]
     pins["H1", "2"] = "LOCAL"
     assert not verify()["schematic_wiring_passed"] and not verify()["pcb_sync_passed"]
+
+
+def test_reused_port_renamed_but_old_wire_survives() -> None:
+    part = dict(
+        designator="U1", mpn="IC", reuse_run="prior", shared_ports=["in1"], pins={"2": "CTRL"}
+    )
+    wire = dict(net="IN1", line=[100, 80, 110, 80])
+    spec = dict(components=[part], external_ports=["CTRL"], preserved_wires=[wire])
+    result = build_subcircuit_blueprint(spec)
+    assert not result["ok"] and not result["validated"]
+    assert "IN1" in result["net_conflicts"][0] and "port_map" in result["net_conflicts"][0]
+
+    # 接口与导线统一改名、去掉历史引线或显式接入同名宿主均可。
+    renamed = dict(spec, preserved_wires=[dict(wire, net="ctrl")])
+    assert build_subcircuit_blueprint(renamed)["validated"]
+    assert build_subcircuit_blueprint(dict(spec, preserved_wires=[]))["validated"]
+    assert build_subcircuit_blueprint(
+        dict(spec, allowed_host_nets=["IN1"]), host_nets={"IN1": ["H1.1"]}
+    )["validated"]
+    original = dict(part, pins={"2": "in1"})
+    assert build_subcircuit_blueprint(dict(spec, components=[original], external_ports=["in1"]))[
+        "validated"
+    ]

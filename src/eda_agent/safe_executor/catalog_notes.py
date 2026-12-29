@@ -14,6 +14,35 @@ from .local_skill import get, put
 Row = dict[str, Any]
 
 
+def material_warnings(applied_materials: Row) -> list[Row]:
+    """只提示所选原生品名里的停产标记，不能据此推断其他器件在产或有货。"""
+    warnings: list[Row] = []
+    for ref, item in applied_materials.items():
+        name = item.get("part_name") or item.get("LCSC Part Name")
+        if not isinstance(name, str):
+            continue
+        for match in re.finditer(
+            r"停产|(?<![a-z0-9])(?:EOL|end[ -]of[ -]life|discontinued|obsolete)(?![a-z0-9])",
+            name,
+            re.IGNORECASE,
+        ):
+            if re.search(r"(?:[非未无不]|\bnot|\bnon)[ -]*$", name[: match.start()], re.IGNORECASE):
+                continue
+            warnings.append(
+                dict(
+                    source_designator=ref,
+                    targets=item.get("targets", []),
+                    part_name=name,
+                    manufacturer=item.get("manufacturer", ""),
+                    mpn=item.get("mpn", ""),
+                    supplier_part=item.get("supplier_part", ""),
+                    warning=f"原生品名含“{match.group()}”，建议用嘉立创 CLI 继续选料，若沿用请在 note 说明理由。",
+                )
+            )
+            break
+    return warnings
+
+
 def _ratings(value: Any, original: str, ref: str) -> Row:
     text = {"role", "evidence", "footprint_variant"}
     numeric = {"voltage_rating_v", "power_rating_w", "tolerance_pct"}
@@ -63,9 +92,19 @@ def checked_proposals(parts: list[Row], values: Any) -> Row:
     }
     if not isinstance(values, dict) or not targets or set(values) != set(targets):
         raise ValueError("补料建议必须与待补位号一一对应，不能覆盖已有物料")
+    keys = {
+        "supplier_part",
+        "mpn",
+        "value",
+        "package",
+        "note",
+        "constraints",
+        "part_name",
+        "manufacturer",
+        "evidence",
+    }
     clean: Row = {}
     for ref, item in values.items():
-        keys = {"supplier_part", "mpn", "value", "package", "note", "constraints"}
         if (
             not isinstance(item, dict)
             or set(item) - keys

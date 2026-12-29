@@ -47,7 +47,8 @@ def test_live_preflight_u1(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
         )
 
     def u1(board: dict[str, Any]) -> dict[str, Any]:
-        return next(c for c in board["components"] if c["des"] == "U1")
+        result: dict[str, Any] = next(c for c in board["components"] if c["des"] == "U1")
+        return result
 
     original = u1(seen["before.svg"])
     planned = u1(seen["audit"])
@@ -59,7 +60,9 @@ def test_live_preflight_u1(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
     assert seen["planned.svg"] is seen["audit"]
     assert "#38bdf8" in (tmp_path / "planned.svg").read_text("utf8")
     # 模拟重开时从库坐标读取底面实例，核对预检与回读的物理特征。
-    raw = dict(u1(parse_layout_board(archive)), side="Bottom", layer=2, local_mirror_pending=True)
+    raw: dict[str, Any] = dict(
+        u1(parse_layout_board(archive)), side="Bottom", layer=2, local_mirror_pending=True
+    )
     for item in raw["pads"]:
         item.pop("copper_layers")
     reopened = geo.layout_geometry(dict(components=[raw]))["components"][0]
@@ -196,7 +199,7 @@ def test_slot_reverse_copper_and_world_cache(part: dict[str, Any]) -> None:
 
 
 def test_pending_bottom_to_top(part: dict[str, Any]) -> None:
-    raw = dict(part, side="Bottom", layer=2, local_mirror_pending=True)
+    raw: dict[str, Any] = dict(part, side="Bottom", layer=2, local_mirror_pending=True)
     raw["pads"][0].update(layer=2, copper_layers=("Bottom",))
     projected = geo.layout_geometry(dict(components=[raw]))["components"][0]
     assert geo.apply_component_pose(raw, 500, 500, 0, 2) == projected

@@ -1000,7 +1000,7 @@ dialog .version {
 }
 .catalog-body {
   display: grid;
-  grid-template-columns: minmax(180px, 26%) minmax(0, 1fr);
+  grid-template-columns: minmax(218px, 28%) minmax(0, 1fr);
   gap: 1em;
   height: min(590px, 64dvh);
 }
@@ -1022,6 +1022,7 @@ dialog .version {
   margin: 0.7em 0;
 }
 #moduleSources {
+  flex: 1;
   border: 1px solid var(--line);
   border-radius: 0.5em;
   min-width: 0;
@@ -1042,7 +1043,32 @@ dialog .version {
   margin-bottom: 0.25em;
   padding: 0.7em;
 }
+#moduleList b, #moduleDetail h3, #moduleDetail dd {
+  overflow-wrap: anywhere;
+}
+#moduleList .module-states {
+  display: flex;
+  gap: 0.45em;
+  flex-wrap: wrap;
+  margin-top: 0.2em;
+  font-size: 0.82em;
+}
+.module-states > span {
+  padding: 0.12em 0.52em;
+  border-radius: 0.35em;
+  background: #edf2f9;
+  color: #465c73;
+}
+#moduleList .mt-material-label {
+  color: #874700;
+  background: #fff0d6;
+}
+#moduleList button[aria-pressed="true"] .module-states > :first-child {
+  background: #d6e7ff;
+  color: #204c93;
+}
 #moduleList button[aria-pressed="true"] {
+  box-shadow: inset 3px 0 var(--blue);
   background: var(--pale);
   color: var(--blue);
 }

@@ -74,7 +74,12 @@ def read_live_board(raw: object, rows: object) -> tuple[dict[str, object], list[
     """从原始网表关联实测器件。仅显式空字符串代表未连，拒绝重复键和孤立端点。"""
     if not isinstance(raw, str) or not isinstance(rows, list):
         raise ValueError("缺少完整的主板网表或器件清单")
-    data = _read_netlist(raw.encode("utf-8"))
+    return _match_live_board(_read_netlist(raw.encode("utf-8")), rows)
+
+
+def _match_live_board(
+    data: dict[str, object], rows: list[object]
+) -> tuple[dict[str, object], list[dict[str, Any]]]:
     components = _mapping(data.get("components"))
     result: list[dict[str, Any]] = []
     seen: set[str] = set()

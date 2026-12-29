@@ -375,7 +375,7 @@ def discover(
         cards, rejected = layout_templates(root, materials)
     except (OSError, ValueError):
         return {"status": "REVIEW", "reason": "本地母版库不可读取", "matches": []}, {}
-    matches = []
+    matches: list[Row] = []
     index = {}
     for card in cards:
         module = card["module_id"]

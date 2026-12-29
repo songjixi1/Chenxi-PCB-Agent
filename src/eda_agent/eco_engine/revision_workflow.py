@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from eda_agent.circuit_composer.circuit_synthesis import build_subcircuit_blueprint
+from eda_agent.eda_adapter.device_resolution import RESOLVE_DEVICES_JS
 from eda_agent.historical_assets.project_parser import parse_layout_board
 from eda_agent.module_engine.context_rules import build_dynamic_context
 from eda_agent.module_engine.hierarchy import resolve_module_ref
@@ -244,6 +245,7 @@ def plan_eco_revision(
     removed_uids = {str(comps_by_des[d]["uid"]) for d in removed_des}
     baseline = protected_parts(board, kept_des)
     value_edits: dict[str, Row] = {}
+    replacement: Row | None = None
     for e in spec.get("value_edits") or []:
         des = str(e["designator"])
         after_v = str(e.get("after") if e.get("after") is not None else e.get("value") or "")
@@ -254,13 +256,25 @@ def plan_eco_revision(
         )
         if des not in post_remove_comps or des in value_edits or not after_v.strip():
             add_blockers.append(f"改值目标不存在、重复或改后值为空：{des}")
-        edit = dict(designator=des, before=before_v, after=after_v)
+        edit: Row = dict(designator=des, before=before_v, after=after_v)
         for key in MATERIAL_KEYS:
             value = e.get(key)
             if value is not None and not isinstance(value, str):
                 add_blockers.append(f"{des} 的 {key} 必须为字符串")
             elif value and value.strip():
                 edit[key] = value.strip()
+        if type(e.get("replace_device", False)) is not bool:
+            add_blockers.append(f"{des} 的 replace_device 须为布尔值")
+        elif e.get("replace_device") and des in comps_by_des:
+            from .replacement import prepare_replacement
+
+            edit["replace_device"] = True
+            try:
+                replacement = prepare_replacement(
+                    resolved, edit, comps_by_des[des], spec, removed_des
+                )
+            except ValueError as exc:
+                add_blockers.append(f"{des} 换料预检失败：{exc}")
         value_edits[des] = edit
 
     checks = check_value_edits(list(value_edits.values()), baseline, baseline, planning=True)
@@ -335,7 +349,18 @@ def plan_eco_revision(
                     state="ADDED",
                 )
 
-    blockers = protected_conflicts + add_blockers
+    # 改值或换料不授权改网，只有删除和显式重接的端点可脱离原有分区。
+    changed_pins = {
+        (row["designator"], row["pin"])
+        for key, row in before_endpoints.items()
+        if key not in expected_endpoints or row["net"] != expected_endpoints[key]["net"]
+    }
+    preflight = eco_preflight(resolved, board, changed_pins)
+    if not preflight["graph_board"]["passed"]:
+        checks["schematic_pcb_consistent"] = False
+        if preflight["graph_board"]["checked"] and not preflight["unplanned_pin_diffs"]:
+            add_warnings.append("写前图板的网络差异仅涉及本次删除或明确重接的引脚，写后仍须复核")
+    blockers = protected_conflicts + add_blockers + preflight["blockers"]
     return dict(
         ok=not blockers,
         validated=not blockers,
@@ -346,6 +371,8 @@ def plan_eco_revision(
         remove_uids=sorted(removed_uids),
         keep_components=kept_des,
         protected_parts=baseline,
+        replacement=replacement,
+        preflight=preflight,
         untouched_passed=None,
         shared_nets_preserved=shared_nets_preserved,
         freed_connections=freed_connections,
@@ -601,7 +628,7 @@ def verify_eco_three_way_endpoints(
 
 
 def verify_graph_board(archive: Path, board: Row) -> Row:
-    """同步后从原理图重新建连通分区，按物理引脚比对实际 PCB，保留空脚与匿名网。"""
+    """从原理图重建连通分区，按物理引脚比对实际 PCB，保留空脚与匿名网。"""
     from eda_agent.eda_adapter.cbb_sch_layout import _circuit
     from eda_agent.eda_adapter.schematic_organizer import _load_snapshot
 
@@ -614,6 +641,13 @@ def verify_graph_board(archive: Path, board: Row) -> Row:
     diffs: list[Row] = []
     for c in board["components"]:
         for pad in c.get("pads", []):
+            if (
+                pad.get("mechanical_only")
+                and not pad.get("net")
+                and not pad.get("net_conflict")
+                and not (c.get("pin_nets") or {}).get("")
+            ):
+                continue
             pin = str(pad.get("num") or "")
             if not pin:
                 continue
@@ -657,6 +691,72 @@ def verify_graph_board(archive: Path, board: Row) -> Row:
     )
 
 
+def _unplanned_diffs(graph: Row, changed: set[tuple[str, str]]) -> list[Row]:
+    """忽略预期变化的端点，优先指出直接改网的脚，保留完整分区差异供展开。"""
+    direct: list[Row] = []
+    indirect: list[Row] = []
+    for row in graph["diffs"]:
+        ref, _, pin = row["pin"].rpartition(".")
+        # 缺脚或同脚异网无法证明映射唯一，不按计划中的重接放行。
+        if "peer_difference" not in row:
+            direct.append(row)
+            continue
+        if (ref, pin) in changed:
+            continue
+        net, names = row["pcb"], row["schematic"]
+        same_name = (
+            all(name.casefold() == net.casefold() for name in names)
+            if names
+            else _is_anonymous(net)
+        )
+        diff = dict(pin=row["pin"], issue=row["issue"], pcb=net, schematic=list(names))
+        peers = row["peer_difference"]
+        if not same_name or not peers:
+            direct.append(diff)
+        elif any((d, p) not in changed for d, p in peers):
+            indirect.append(diff)
+    # 同一电源轨可能有数百个同名受影响脚。若没有可定位的直接改网，仍须拦截拆网。
+    return direct or indirect
+
+
+def eco_preflight(archive: Path, board: Row, changed: set[tuple[str, str]]) -> Row:
+    """共用预演与写入前的基线检查，阻止整板导入顺带改动计划外网络。"""
+    from eda_agent.safe_executor.route_equivalence import route_evidence
+
+    try:
+        graph = verify_graph_board(archive, board)
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        graph = dict(checked=False, passed=False, diffs=[], reason=str(exc))
+    conflicts = _unplanned_diffs(graph, changed)
+    routes = route_evidence(archive)
+    blockers: list[str] = []
+    if not graph["checked"]:
+        blockers.append(f"无法核对写前图板连接：{graph.get('reason') or '缺少有效端点'}")
+    elif conflicts:
+
+        def describe(row: Row) -> str:
+            if "pcb" not in row:
+                return f"{row['pin']} {row['issue']}"
+            before = row["pcb"] or "空脚"
+            after = "/".join(row["schematic"]) or "匿名网或空脚"
+            if before.casefold() == after.casefold():
+                return f"{row['pin']} {before} 连接端点不同"
+            return f"{row['pin']} {before} → {after}"
+
+        sample = "、".join(describe(d) for d in conflicts[:6])
+        blockers.append(f"写前图板冲突，存在计划外改网风险（PCB → 原理图）：{sample}")
+    if not routes["passed"]:
+        blockers.append(f"无法验证走线保持不变：{routes['reason']}")
+    return dict(
+        passed=not blockers,
+        blockers=blockers,
+        graph_board=graph,
+        routes=routes,
+        unplanned_pin_diffs=conflicts,
+        planned_net_changes=sorted(changed),
+    )
+
+
 def verify_eco_archive(plan: Row, archive: Path) -> Row:
     """改后归档回放与真机重开共用同一组判据。"""
     board = parse_layout_board(archive)
@@ -679,6 +779,15 @@ def verify_eco_archive(plan: Row, archive: Path) -> Row:
         actual_pcb_designators={c["des"] for c in board["components"]},
     )
     result.update(check_components(plan, board))
+    if plan.get("replacement"):
+        from .replacement import verify_replacement
+
+        proof = verify_replacement(archive, board, plan["value_edits"][0], plan["replacement"])
+        result["replacement"] = proof
+        if not proof["passed"]:
+            result["component_diffs"].append(dict(issue="REPLACEMENT_MISMATCH", **proof))
+            result["material_confirmed"] = False
+            result["material_status"] = "mismatch"
     graph = verify_graph_board(archive, board)
     graph["diffs"].extend(result["graph_board_value_diffs"])
     graph["passed"] = graph["passed"] and result["schematic_pcb_consistent"]
@@ -706,6 +815,13 @@ def render_native_eco_script(
     from eda_agent.eda_adapter.cbb_archive import schematic_pin_connections
     from eda_agent.eda_adapter.schematic_organizer import _load_snapshot
 
+    replacement_js = ""
+    if any(row.get("replace_device") for row in plan.get("value_edits", [])):
+        from .replacement import REPLACE_JS
+
+        if not sync_pcb or not plan.get("replacement"):
+            raise ValueError("原生换料需要同步 PCB 和完整的原封装证据")
+        replacement_js = REPLACE_JS
     add_comps = (plan.get("add_blueprint") or {}).get("components") or []
     frames = (plan.get("partition_frames") or []) if add_comps else []
     sch_pin_map: dict[tuple[str, str], Any] = {}
@@ -769,8 +885,13 @@ def render_native_eco_script(
         pageUuid=page_uuid,
         pageName=page_name,
         removeDesignators=plan.get("remove_components") or [],
+        footprintSource=(plan.get("replacement") or {}).get("footprint_source"),
         valueEdits=[
-            {k: e[k] for k in ("designator", "before", "after", *MATERIAL_KEYS) if k in e}
+            {
+                k: e[k]
+                for k in ("designator", "before", "after", "replace_device", *MATERIAL_KEYS)
+                if k in e
+            }
             for e in plan.get("value_edits") or []
         ],
         hostPinLinks=host_pin_links,
@@ -810,6 +931,11 @@ const findCompPage = async (des) => {
     return null;
 };
 
+"""
+        + RESOLVE_DEVICES_JS
+        + """
+// 删除、改值或改线之前核准本批全部新增料号。
+const chosenDevices = await resolveDevices(args.addComponents);
 // 1. 先清理私线及孤立网标，再移除器件。
 for (const row of args.cleanup) {
     const pageName = allPages.find(p => p.uuid === row.page)?.name;
@@ -852,6 +978,9 @@ const edited = [];
 for (const e of args.valueEdits) {
     const hit = await findCompPage(e.designator);
     check(hit, "待改值器件未找到：" + e.designator);
+"""
+        + replacement_js
+        + """
     const props = {};
     for (const [k, v] of Object.entries(hit.detail.properties || {})) {
         if (!RESERVED_KEYS.has(k) && v != null) props[k] = String(v);
@@ -935,37 +1064,8 @@ check(targetPage, "未找到新增器件目标图页");
 const added = [];
 const wired = [], flags = [];
 if (args.addComponents.length > 0) {
-    const sysLib = await eda.lib_LibrariesList.getSystemLibraryUuid();
     for (const spec of args.addComponents) {
-        let libUuid = spec.library_uuid || "";
-        let devName = spec.device_name || "";
-        if (!(libUuid && devName)) {
-            if (spec.supplier_part) {
-                let hit = null;
-                try {
-                    const byId = await eda.lib_Device.getByLcscIds(spec.supplier_part, sysLib || undefined, false);
-                    hit = Array.isArray(byId) ? byId[0] : (byId && byId.uuid ? byId : null);
-                } catch {}
-                if (!hit && sysLib) {
-                    const hits = await eda.lib_Device.searchByProperties(
-                        { supplierId: spec.supplier_part }, sysLib, undefined, undefined, 5, 1
-                    );
-                    hit = Array.isArray(hits) && hits.length >= 1 ? hits[0] : null;
-                }
-                check(hit && hit.name, "未找到立创编号器件：" + spec.supplier_part);
-                libUuid = hit.libraryUuid || sysLib;
-                devName = hit.name;
-            } else if (spec.mpn && sysLib) {
-                const hits = await eda.lib_Device.searchByProperties(
-                    { partNumber: spec.mpn }, sysLib, undefined, undefined, 5, 1
-                );
-                const hit = Array.isArray(hits) && hits.length >= 1 ? hits[0] : null;
-                check(hit && hit.name, "未找到型号器件：" + spec.mpn);
-                libUuid = hit.libraryUuid || sysLib;
-                devName = hit.name;
-            }
-            check(libUuid && devName, "新增器件缺少可用库引用：" + spec.designator);
-        }
+        const {libUuid, devName} = chosenDevices.get(spec.designator);
         const addRes = await eda.sch_SourcePrimitiveComponent.add({
             projectId,
             schematicName,
@@ -1026,7 +1126,7 @@ if (args.addComponents.length > 0) {
                     primitiveId:flagResult.value?.primitiveId});
             }
         }
-        added.push({ designator: spec.designator, primitiveId: pid, pageName: targetPage.name });
+        added.push({ designator: spec.designator, primitiveId: pid, pageName: targetPage.name, resolution:chosenDevices.get(spec.designator) });
     }
 }
 

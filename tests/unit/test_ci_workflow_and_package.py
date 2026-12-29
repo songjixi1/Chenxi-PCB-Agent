@@ -98,6 +98,8 @@ def test_kit_with_examples(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
         "desktop-climate/before.epro2",
         "desktop-climate/after.epro2",
         "desktop-climate/plan.json",
+        "workbench-demo/README.md",
+        "workbench-demo/run.py",
     ]
     for case in ("check-layout", "power-sense", "desktop-climate", "history-reuse"):
         inputs.extend([f"{case}/run.py", f"{case}/README.md"])

@@ -31,6 +31,8 @@ _SWITCH_DEFAULTS = dict(
     sync_pcb=True,
     allow_hard_warnings=False,
     auto_silk=True,
+    all_labels=False,
+    auto_fit=False,
     allow_silk_font_shrink=True,
     strict_electrical=False,
     check_3d=False,
@@ -272,9 +274,12 @@ def _dispatch(
         return saved
     if action == "reuse":
         from .local_library import derive_reuse_plan
+        from .reuse_context import derive_context, revision
         from .reuse_flow import register_extraction
 
+        data = revision(home, data)
         reused = derive_reuse_plan(home, run, data)
+        derive_context(run, data, reused)
         register_extraction(home, reused, data)
         put(run / "result.json", reused)
         return reused
@@ -358,9 +363,23 @@ def _dispatch(
     if action == "place":
         from .local_bindings import resolve_source
         from .local_live_ops import execute_pcb_placement_and_reopen
+        from .place_context import continue_preview
+        from .reuse_context import inherit_layout
 
+        data = inherit_layout(home, continue_preview(home, data))
+        if (
+            data.get("reopened_run")
+            and not data.get("source")
+            and not (home / "current-project.json").is_file()
+        ):
+            reopened = get(record(home, str(data["reopened_run"])) / "result.json")
+            data = dict(data, source=(reopened.get("live_execution") or {}).get("source"))
         target_proj = resolve_source(home, action, data)
+        data = dict(data, source=str(target_proj))
         reuse_arch, reuse_disk = _reusable_before_from_scan(home, data)
+        if data.get("place_run") and not reuse_arch and reuse_disk is not None:
+            # 由 continue_preview 绑定工程、归档和磁盘指纹，可复用预演的实读。
+            reuse_arch = record(home, str(data["place_run"])) / "before" / "board.epro2"
         out_place = execute_pcb_placement_and_reopen(
             home,
             run,
@@ -381,34 +400,24 @@ def _dispatch(
         from eda_agent.eda_adapter.schematic_synthesis import write_synthesis_script
         from eda_agent.historical_assets.project_parser import parse_layout_board
 
-        out_synth: Row = dict(ok=True, action="synthesize", run=run.name)
-        if data.get("reuse_run") or data.get("reuse_runs"):
-            from .reuse_flow import compose
+        from .reuse_context import _board, compose_for_host, host_parts, port_report
 
-            data = dict(data, blueprint=compose(home, data))
+        out_synth: Row = dict(ok=True, action="synthesize", run=run.name)
+        data = dict(data)
+        if data.get("reuse_run") or data.get("reuse_runs"):
+            data, host_comps, host_nets, synth_context = compose_for_host(home, data)
+        elif data.get("blueprint"):
+            synth_baseline, synth_context = _board(
+                home, data, live=bool(data.get("source") or switches["execute"])
+            )
+            host_comps, host_nets = host_parts(synth_baseline)
         if data.get("divider"):
             calc = design_voltage_divider(data["divider"])
             out_synth["divider"] = calc
             put(run / "divider.json", calc)
         if data.get("blueprint"):
-            host_comps: dict[str, Row] = {}
-            host_nets: dict[str, list[str]] = {}
-            if data.get("host_archive"):
-                host_board = parse_layout_board(
-                    Path(str(data["host_archive"])).resolve(strict=True)
-                )
-                for comp in host_board.get("components", []):
-                    host_comps[str(comp["des"])] = comp
-                    for pnum, net in (comp.get("pin_nets") or {}).items():
-                        if net:
-                            host_nets.setdefault(str(net), []).append(f"{comp['des']}.{pnum}")
-            elif data.get("scan"):
-                scan_geom = get(record(home, str(data["scan"])) / "geometry.json")
-                for comp in scan_geom.get("components", []):
-                    host_comps[str(comp["des"])] = comp
-                    for pnum, net in (comp.get("pin_nets") or {}).items():
-                        if net:
-                            host_nets.setdefault(str(net), []).append(f"{comp['des']}.{pnum}")
+            out_synth["host_context"] = synth_context
+            has_host = synth_context["kind"] != "RECIPE_ONLY"
             bp = build_subcircuit_blueprint(
                 data["blueprint"],
                 host_components=host_comps,
@@ -416,7 +425,14 @@ def _dispatch(
                 origin_x=data.get("origin_x"),
                 origin_y=data.get("origin_y"),
             )
+            bp["host_checked"] = has_host
             out_synth["blueprint"] = bp
+            out_synth["can_commit"] = bool(bp["validated"] and has_host)
+            if not has_host:
+                out_synth["notice"] = (
+                    "仅核对配方，未核宿主。传目标 scan 或 source 预演接网、重名及位号。"
+                )
+            out_synth["ports"] = port_report(data["blueprint"], bp, host_checked=has_host)
             put(run / "blueprint.json", bp)
             if bp["validated"]:
                 script_file = write_synthesis_script(
@@ -466,9 +482,11 @@ def _dispatch(
                 pcb_pins = {}
                 for comp in pcb_board.get("components", []):
                     for pad in comp.get("pads", []):
-                        pcb_pins[(str(comp["des"]), str(pad.get("num")))] = str(
-                            pad.get("net") or ""
-                        )
+                        pin_id = (str(comp["des"]), str(pad.get("num")))
+                        net_name = str(pad.get("net") or "")
+                        if pcb_pins.setdefault(pin_id, net_name).casefold() != net_name.casefold():
+                            # 同号多焊盘必须一致，末个焊盘不能覆盖先前的异网证据。
+                            pcb_pins[pin_id] = ""
                 if not unrouted_nets and not any((pcb_board.get("routing_summary") or {}).values()):
                     unrouted_nets = sorted(
                         {
@@ -493,8 +511,26 @@ def _dispatch(
                 pairing["native"] = after_reopen(run)
                 pairing["passed"] = pairing["passed"] and pairing["native"]["passed"]
                 verification["graph_board"] = pairing
+                if "blueprint" in out_synth:
+                    from eda_agent.material_audit import check_added_materials
+
+                    materials = check_added_materials(
+                        arch_path, out_synth["blueprint"]["components"]
+                    )
+                    out_synth["materials"] = materials
+                    if materials["status"] == "MISMATCH":
+                        # 请求的实物身份明确不符，不能用接线通过代替换料成功。
+                        out_synth["ok"] = False
                 if not pairing["passed"]:
                     verification.update(ok=False, pcb_sync_passed=False)
+            if "blueprint" in out_synth:
+                out_synth["ports"] = port_report(
+                    data["blueprint"],
+                    out_synth["blueprint"],
+                    host_checked=True,
+                    schematic=sch_pins,
+                    pcb=pcb_pins,
+                )
             out_synth["verification"] = verification
             put(run / "verification.json", verification)
             if (
@@ -1057,11 +1093,14 @@ def _dispatch(
         limit = data.get("preview_limit", 0)
         if type(limit) is not int or not 0 <= limit <= 3:
             raise ValueError("preview_limit 只接受 0 到 3 的整数")
-        result_index = search_cards(home, data) or query_modules(home, data)
-        if limit:
-            from .reuse_search import check_sources
+        from .historical_source import reading_library
 
-            check_sources(home, result_index.get("candidates", []), limit)
+        with reading_library():
+            result_index = search_cards(home, data) or query_modules(home, data)
+            if limit:
+                from .reuse_search import check_sources
+
+                check_sources(home, result_index.get("candidates", []), limit)
         result_index["run"] = run.name
         for number, item in enumerate(result_index.get("candidates", []), 1):
             item["candidate_number"] = number
@@ -1232,20 +1271,13 @@ def _dispatch(
             raise ValueError("读取前后现场不一致")
         put(run / "disk.json", disk)
         from eda_agent.historical_assets.project_parser import parse_layout_board
-        from eda_agent.module_engine.context_rules import build_dynamic_context
-        from eda_agent.module_engine.manual_sources import ManualIndex
+
+        from .local_audit import baseline, context, return_path_review
 
         path = run / "before/board.epro2"
-        put(
-            run / "context.json",
-            build_dynamic_context(
-                path,
-                functional_tree=True,
-                include_rules=False,
-                manual_index=ManualIndex(version="eda-agent/manuals/v1", records=[]),
-            ),
-        )
         board = parse_layout_board(path)
+        ctx = context(path, board=board)
+        put(run / "context.json", ctx)
         put(run / "geometry.json", board)
         from .local_design import search
 
@@ -1259,14 +1291,13 @@ def _dispatch(
 
         result["silk"] = ink_check(run, path)["clear"]
         from .circuit_info import build_and_save, query_index
-        from .local_audit import baseline, return_path_review
 
         result["return_paths"] = return_path_review(run, board, "before", path)
         circuit = build_and_save(
             home,
             src,
             board,
-            get(run / "context.json"),
+            ctx,
             search_report,
             return_paths=result["return_paths"],
             scan=run.name,

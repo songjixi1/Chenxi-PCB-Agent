@@ -73,6 +73,8 @@ def _place(
     archive = tmp_path / "fixture.epro2"
     archive.touch()
     board = {"components": [dict(des="R1", x=0, y=0, ang=0)]}
+    if "reuse_run" in options:
+        board["components"].append(dict(des="R2", x=140, y=0, ang=0))
     monkeypatch.setattr(online_project, "folder_files", Mock(return_value={}))
     monkeypatch.setattr(project_parser, "parse_layout_board", Mock(return_value=board))
     monkeypatch.setattr(generic_board, "layout_geometry", lambda b: b)
@@ -339,3 +341,17 @@ def test_cli_dry_run_previews_input_file_without_writing(
     render.assert_called_once()
     assert render.call_args.kwargs["sync_pcb"] is False
     write.assert_not_called()
+
+
+def test_reuse_only_writes_silkscreen_of_its_own_targets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from eda_agent.safe_executor import reuse_flow
+
+    monkeypatch.setattr(reuse_flow, "merge_poses", lambda *args: ({"R1": [10, 10, 0]}, []))
+    organizer = Mock(return_value={"silk_moves": [{"designator": "R1"}, {"designator": "R2"}]})
+    monkeypatch.setattr(generic_board, "organize_silkscreen", organizer)
+    result = _place(tmp_path, monkeypatch, auto_silk=True, reuse_run="origin")
+    assert organizer.call_args.kwargs["fixed_labels"] == {"R2"}
+    assert result["silk_plan"]["move_count"] == 1
+    assert result["executed"] is False
