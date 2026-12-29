@@ -25,6 +25,8 @@
 
 ## 用已有答卷复核，无需模型额度
 
+以下步骤固定使用采集答卷时的 0.4.15，以便核对原始输出。体验当前正式版请按 [v0.4.17 快速上手](../quickstart.md) 操作。
+
 1. 下载 [0.4.15 Windows 试用包](https://github.com/songjixi1/Chenxi-PCB-Agent/releases/download/v0.4.15/eda-hardware-agent-0.4.15-windows.zip)。在空目录下建 `kit`，把试用包完整解压到其中。确认能直接看见 `kit\install.ps1`。准备 64 位 Python 3.11 或 3.12，本次为 3.11.9。
 2. 在 `kit` 打开新的 PowerShell。下面只为本次复核安装，首次安装需要联网下载依赖。若只想看四例结果，直接使用[首页快捷命令](../../README.md)即可。
 

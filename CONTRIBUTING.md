@@ -18,8 +18,8 @@ py -3.11 -m venv .venv
 ## 构建含四个案例的试用目录
 
 ```powershell
-.\.venv\Scripts\python.exe scripts\build_local_skill.py --with-examples .work\trial-0415
-Set-Location .work\trial-0415
+.\.venv\Scripts\python.exe scripts\build_local_skill.py --with-examples .work\trial-0417
+Set-Location .work\trial-0417
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\try_examples.ps1
 ```
 

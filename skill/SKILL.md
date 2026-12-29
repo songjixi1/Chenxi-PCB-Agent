@@ -3,7 +3,7 @@ name: eda-hardware-agent
 description: 嘉立创 EDA 专业版硬件助手。用于 .eprj3/.epro2 电路分析、原理图整理与多页格式统一、PCB 布局、可布线性检查、走线干扰与载流风险评估、历史模块提取复用、图板联动 ECO 改版。用户在本地工作台框选、批注、手调后说“继续”也使用本 Skill。
 license: GPL-3.0-only
 metadata:
-  version: 0.4.17
+  version: 0.4.18
   whenToUse: 已关联的嘉立创工程或工作台草稿接续，以及本地电路设计与改版。
 ---
 
@@ -29,7 +29,7 @@ metadata:
 ## 快速入口
 
 - 安装版：读取本目录 `runtime.txt`，用其中 Python 执行 `-I -m eda_agent.cli.local <动作>`。
-- 开发版：确认 `eda_agent` 与 `contracts` 来自当前 V2 工作树，再执行 `-m eda_agent.cli.local <动作>`。
+- 从源码运行：在仓库根目录用当前虚拟环境执行 `python -m pip install -e .`，确认 `eda_agent` 与 `contracts` 均从本仓库导入，再执行 `python -m eda_agent.cli.local <动作>`。
 - 用 `--help` 查动作名，`<动作> --help` 查单项示例和边界。详见 [本机工具与参数](references/local.md)。
 - 输入支持 `--input-file`（自动兼容 UTF-8/UTF-16/GBK）、`--output-file` 与轻量 `--json`、`--page`、`--inspect-only`、`--execute`、`--dry-run`；输出自带 `pcb_ascii_map` / `page_maps[*].ascii_map`（无视觉可读空间图）、`llm_guidance` 与失败 `fix_hint`。
 

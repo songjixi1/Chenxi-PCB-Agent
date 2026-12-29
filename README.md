@@ -56,6 +56,8 @@
 
 ## 选择一种体验方式
 
+**从源码试工作台**　[离线样例演示回放](examples/workbench-demo/README.md)，仅操作临时草稿，不连接真实工程。无需模型密钥或嘉立创客户端，可预览、接受和撤销候选。
+
 1. **只看效果**　打开[在线演示](https://songjixi1.github.io/Chenxi-PCB-Agent/)，或解压[试用包](https://github.com/songjixi1/Chenxi-PCB-Agent/releases/download/v0.4.17/eda-hardware-agent-0.4.17-windows.zip)后双击 `先看效果.html`。不需要模型密钥。
 2. **用示例验证**　在解压目录打开 PowerShell，运行下面的命令。首次联网安装 Python 依赖，随后用随包输入完成四项离线检查。无需打开 EDA 或注册日常 Skill。
 

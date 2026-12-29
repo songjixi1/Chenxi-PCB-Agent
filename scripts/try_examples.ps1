@@ -1,7 +1,7 @@
 ﻿param([string]$Python = '')
 $ErrorActionPreference = 'Stop'
 
-function Find-TrialPython {
+function Find-CompatiblePython([string]$Python) {
     $choices = @(
         @{Exe = 'python.exe'; Flags = @()}
         @{Exe = 'py.exe'; Flags = @('-3.12')}
@@ -32,18 +32,20 @@ if (Test-Path -LiteralPath $trial) {
     if (-not (Test-Path -LiteralPath $state -PathType Leaf)) {
         throw "已有同名目录，未改动 $trial。请解压到新目录再试。"
     }
-    $stage = Get-Content -LiteralPath $state -Raw -Encoding UTF8
+    $stage = [IO.File]::ReadAllText($state).Trim()
 } else {
     $stage = 'new'
 }
 if ($stage -eq 'new') {
-    $base = Find-TrialPython
+    $base = Find-CompatiblePython $Python
     if (-not (Test-Path -LiteralPath $trial)) {
         New-Item -ItemType Directory -Path $trial | Out-Null
-        Set-Content -LiteralPath $state -Value 'new' -Encoding UTF8 -NoNewline
+        [IO.File]::WriteAllText($state, 'new', [Text.UTF8Encoding]::new($false))
     }
 } elseif ($stage -ne $wheels[0].Name) {
     throw '试用环境与当前安装包不符，请解压到新目录再试。'
+} else {
+    $null = Find-CompatiblePython $exe
 }
 
 $previous = @{}
@@ -62,7 +64,7 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "创建试用环境失败，已保留 $trial。" }
         & $exe -I -X utf8 -m pip --isolated --disable-pip-version-check --no-input --no-cache-dir install --quiet $wheels[0].FullName
         if ($LASTEXITCODE -ne 0) { throw "安装失败，已保留 $trial。请检查网络和上方错误后重试。" }
-        Set-Content -LiteralPath $state -Value $wheels[0].Name -Encoding UTF8 -NoNewline
+        [IO.File]::WriteAllText($state, $wheels[0].Name, [Text.UTF8Encoding]::new($false))
     }
     $stamp = (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [guid]::NewGuid().ToString('N').Substring(0,8)
     $report = Join-Path $PSScriptRoot "四例复测-$stamp.json"

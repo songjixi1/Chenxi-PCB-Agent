@@ -7,7 +7,7 @@ license = "GPL-3.0-only"
 license-files = ["LICENSE", "NOTICE.md", "THIRD_PARTY_NOTICES.md"]
 description = "Xingluoyin - Chenxi PCB Agent for JLCEDA Pro"
 name = "eda-agent-local"
-version = "0.4.17"
+version = "0.4.18"
 requires-python = ">=3.11,<3.13"
 dependencies = [
     "pydantic>=2.9,<3", "networkx>=3.3,<4", "typer>=0.12", "rich>=13.9",

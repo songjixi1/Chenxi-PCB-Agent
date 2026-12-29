@@ -1,0 +1,115 @@
+# 本 CI 仅覆盖 Windows 离线检查与打包四例回归，不替代真机 EDA 写入重开与实物验证。
+# 推送至 GitHub 后，仍需由远端 GitHub Actions 实际触发验证。
+name: Windows offline CI
+
+"on":
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  offline:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12"]
+    env:
+      PYTHONUTF8: "1"
+      PYTHONNOUSERSITE: "1"
+      PIP_DISABLE_PIP_VERSION_CHECK: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          architecture: x64
+
+      - name: Isolate temporary files and agent state
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'offline'
+          foreach ($name in 'tmp', 'home') {
+            New-Item -ItemType Directory -Path (Join-Path $root $name) -Force
+          }
+          @(
+            "TEMP=$root/tmp"
+            "TMP=$root/tmp"
+            "TMPDIR=$root/tmp"
+            "EDA_AGENT_HOME=$root/home"
+            "KIT=$root/kit"
+            "VENV=$root/venv"
+            "REPORT=$root/report.json"
+          ) >> $env:GITHUB_ENV
+
+      - name: Upgrade pip
+        run: python -m pip install --upgrade pip
+      - name: Install development dependencies
+        run: python -m pip install -e ".[dev]"
+
+      - name: Run full public offline checks
+        run: |
+          # check.py redirects TEMP, TMP and TMPDIR to .work/temp for its subprocesses.
+          New-Item -ItemType Directory -Path .work -Force
+          New-Item -ItemType Junction -Path .work/temp -Target $env:TEMP
+          python scripts/check.py
+
+      - name: Build kit from source
+        run: python scripts/build_local_skill.py --with-examples "$env:KIT"
+
+      - name: Check kit contents and managed file hashes
+        shell: python
+        run: |
+          import hashlib, json, os
+          from pathlib import Path
+
+          kit = Path(os.environ["KIT"])
+          wheel, = kit.glob("eda_agent_local-*.whl")
+          skill = kit / "eda-hardware-agent"
+          refs = list(Path("skill/references").glob("*.md"))
+          assert refs, "Missing source references"
+          docs = [Path("SKILL.md"), *(p.relative_to("skill") for p in refs)]
+          expected = {p.as_posix(): hashlib.sha256((Path("skill") / p).read_bytes()).hexdigest()
+                      for p in docs}
+          assert json.loads((skill / "managed-files.json").read_text("utf-8")) == expected
+          for p in docs:
+              assert (skill / p).read_bytes() == (Path("skill") / p).read_bytes(), p
+
+          required = [
+              wheel.name, "install.ps1", "try_examples.ps1", "第三方声明.md",
+              "LICENSE", "NOTICE.md", "THIRD_PARTY_NOTICES.md",
+              "examples/verify.py", "examples/desktop-climate/before.epro2",
+              "examples/desktop-climate/after.epro2", "examples/desktop-climate/plan.json",
+          ]
+          for case in ("check-layout", "power-sense", "desktop-climate", "history-reuse"):
+              required.extend([f"examples/{case}/run.py", f"examples/{case}/README.md"])
+          for name in required:
+              path = kit / name
+              assert path.is_file() and path.stat().st_size, path
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as output:
+              print(f"WHEEL={wheel}", file=output)
+
+      - name: Create clean wheel environment
+        run: python -m venv "$env:VENV"
+      - name: Install only the built distribution and its dependencies
+        run: '& "$env:VENV/Scripts/python.exe" -I -m pip install "$env:WHEEL"'
+      - name: Run four offline examples from the kit
+        run: |
+          Set-Location -LiteralPath $env:KIT
+          & "$env:VENV/Scripts/python.exe" -I -X utf8 examples/verify.py --report "$env:REPORT"
+      - name: Require four passing results
+        shell: python
+        run: |
+          import json, os
+          from pathlib import Path
+
+          report = json.loads(Path(os.environ["REPORT"]).read_text("utf-8"))
+          assert report["passed"] is True and set(report["cases"]) == set("ABCD")
+          for case in report["cases"].values():
+              assert case["passed"] is True and case["exit"] == 0, case
