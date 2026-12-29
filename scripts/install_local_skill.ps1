@@ -71,6 +71,21 @@ function Read-ManagedFiles([string]$path) {
     return $files
 }
 
+# Windows PowerShell 从其他宿主启动时，默认模块目录可能不在搜索路径中。
+function Get-ManagedReferenceSha256([string]$Path) {
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $stream = [System.IO.File]::OpenRead($Path)
+        try {
+            return [System.BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '')
+        } finally {
+            $stream.Dispose()
+        }
+    } finally {
+        $sha.Dispose()
+    }
+}
+
 function Remove-ObsoleteReferences([string]$folder, [hashtable]$old, [hashtable]$current) {
     if (-not $old.Count -or -not (Test-Path -LiteralPath $folder)) { return }
     # 只枚举本层实际文件，绝不将清单中的路径拼接为删除目标。
@@ -80,7 +95,7 @@ function Remove-ObsoleteReferences([string]$folder, [hashtable]$old, [hashtable]
             -not $old.ContainsKey($key) -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
             continue
         }
-        if ((Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash -eq $old[$key]) {
+        if ((Get-ManagedReferenceSha256 -Path $file.FullName) -eq $old[$key]) {
             Remove-Item -LiteralPath $file.FullName
         } else {
             Write-Warning "保留用户修改过的旧参考文件 $($file.FullName)"

@@ -623,10 +623,11 @@ class RealBoardTrialRouter:
         hotspots: list[Row] = []
         if not converged:
             ys = np.argwhere(occ > 1)
-            for lay, gx, gy in ys[:15]:
-                wx, wy = self._to_world(int(gx), int(gy))
+            for cell in ys[:15]:
+                lay, gx, gy = map(int, cell)
+                wx, wy = self._to_world(gx, gy)
                 hotspots.append(
-                    dict(layer=int(lay), x_mm=round(wx * MIL_MM, 2), y_mm=round(wy * MIL_MM, 2))
+                    dict(layer=lay, x_mm=round(wx * MIL_MM, 2), y_mm=round(wy * MIL_MM, 2))
                 )
 
         summary_routes = [

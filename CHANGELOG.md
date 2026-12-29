@@ -27,6 +27,8 @@
 - 大模型调用效率（P1-12）：优化 `--brief` 首轮摘要，固定呈现硬性结论、阻断计数、最严重冲突、未验证项与接插件插拔风险，并修复 `expand=["mounting"]` 映射。
 - 安装器、演示与 CI（P1-13 ~ P1-16）：
   - 统一 `install.ps1` 与 `try_examples.ps1` 的 64 位 Python 3.11/3.12 探测、`runtime.txt` 无 BOM UTF-8 编码、多宿主安装前预检与 `managed-files.json` 受管清理。
+  - 安装器通过 .NET 流式核对旧文档的 SHA-256，兼容无法加载 `Get-FileHash` 的 Windows PowerShell。手改过的旧文档继续保留。
+  - 补齐 Python 3.12 搭配 NumPy 2.6 时，参数扫描、历史试排与试布热点坐标的类型兼容性。
   - 新增[离线工作台演示](examples/workbench-demo/README.md)，无需模型密钥或嘉立创客户端即可体验选件、批注、预览与撤销。
   - 补充 Windows GitHub Actions 离线 CI，分别验证 Python 3.11 和 3.12。
 

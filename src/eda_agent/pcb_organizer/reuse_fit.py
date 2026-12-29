@@ -111,7 +111,7 @@ def _sites(
                 delta = np.array([dx - xmin, dy - b, r - dx, t - dy])
                 edge = np.argmin(distances, axis=0)
                 cost += np.minimum(500, 3 * np.min(distances, axis=0))
-                cost += 0.35 * (delta.max() - delta[edge])
+                cost += 0.35 * (np.max(delta, axis=None) - delta[edge])
         result.append(Sites(rel, boxes, x, y, cost))
     return result
 
@@ -177,7 +177,7 @@ def _extend(
     # 在不同区域中保留候选，避免所有试排都挤在同一个角落。
     options: list[tuple[float, Move]] = []
     for _ in range(5):
-        k = int(scores.argmin())
+        k = int(np.argmin(scores, axis=None))
         if not np.isfinite(scores[k]):
             break
         options.append((float(scores[k]), sites.moved(k)))

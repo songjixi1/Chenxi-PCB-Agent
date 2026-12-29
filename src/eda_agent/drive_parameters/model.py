@@ -167,6 +167,9 @@ def calculate(req: Request, detail: Row) -> list[Row]:
 
 def _ranges(points: list[dict[str, Array]]) -> Metric:
     return {
-        k: [min(float(p[k].min()) for p in points), max(float(p[k].max()) for p in points)]
+        k: [
+            min(float(np.min(p[k], axis=None)) for p in points),
+            max(float(np.max(p[k], axis=None)) for p in points),
+        ]
         for k in points[0]
     }
